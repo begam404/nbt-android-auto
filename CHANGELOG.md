@@ -18,6 +18,36 @@ Rollback: `mic.off` and `ptt.off` in the package directory, no rebuild.
 - Host checks: `tests/host/b9_mic_test.cpp` (rate conversion, channels, gain/clipping, silence, `mic.off`) and
   `tests/host/check_capture.sh` (compiles `aa_mic.cpp` and `aa_video_capture.cpp` against the session stub).
 
+## Unreleased (REQ-091 B10)
+
+Code complete, **not car-tested**. Rollback: `dpi-button.off` in the package directory; deleting `vid.dpi` and
+`mode.dpi` returns to the built-in defaults. No rebuild.
+
+- **A DPI button on the page.** Until now the phone's dpi could only be changed by writing `/var/opt/hmi/data/rw/NbtAndroidAutoRT/vid.dpi`
+  by hand and restarting the service. Page 10 now has a **DPI** button whose value is the current `vid.dpi` (or
+  "default"); its page (31) cycles 120 → 140 → 150 → 160, writes `vid.dpi` **and** `mode.dpi` (the file the picture
+  modes read), and says that a service restart applies it. On the decoder picture path (`decoder.mode`, fixed
+  1280×480) the button is inactive and says so. Details: `docs/DPI.md`.
+- Host checks: `tests/host/b10_dpi_test.cpp` (cycle, file parsing, label, rollback) and
+  `tests/host/check_dpi_page.py` (page 31, its button/action/models, unique ids, every reference, text ids 31..38 in
+  every language); `tests/host/check_plugin.sh` compiles the plugin file.
+
+## Unreleased (REQ-091 B8)
+
+Code complete, **not car-tested**. Rollback: `entry-label.off` in the package directory keeps the old entry name; the
+Korean text file can be dropped from the zip's language list without a code change.
+
+- **The Multimedia entry says what is plugged in.** `native_service` now writes the kind of the phone it saw into
+  `/fs/ram3/nbt-aa-state` (`kind=android|carplay|none`), and the HMI plugin renames the entry and the page title from
+  "Android Auto / CarPlay" to **Android Auto** or **Apple CarPlay** (`updateModel(3, …)`, text ids 15/16). The name
+  follows the last phone of this start of the head unit and appears from the next time the Multimedia list is drawn.
+- **Korean page texts.** The text package now carries `ko` (all ids 2..14, 19..30 translated; brand names stay Latin)
+  next to the ten original languages; every language must carry the same ids, or the generator refuses to build.
+  Whether the HMI font draws Hangul is a car question. Details: `docs/HMI-PAGE.md`.
+- Host checks: `tests/host/run.sh` adds `b8_label_test.cpp` (kind parsing, label choice, rollback) and
+  `check_hmi_resources.py` (XML id uniqueness and references, per-language text ids, Korean content), and compiles the
+  plugin file against a QNX `spawn.h` stub (`tests/host/check_plugin.sh`).
+
 ## Unreleased (REQ-091 A1)
 
 Only code, not tested in a car (REQ-091 A1). Rollback: `audio-conflict.off` in the package directory (or in the
