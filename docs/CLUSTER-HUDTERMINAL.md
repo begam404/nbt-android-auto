@@ -222,3 +222,43 @@ tx 1. Der Entfernungsbalken erscheint erst unter 1 km.
   - `--demo` zeigt feste Testdaten.
   - `--frames` zeichnet Testrahmen in 0x21, 0x23 und 0x1D.
   - `--bmp VARIANTE INST STRASSE` dient zum Testen der C04/C05-Varianten.
+
+## Other cars and non-Latin text: runtime settings (REQ-091 A4, code complete, not car-tested)
+
+Until REQ-091 everything above was hard-wired to the 6WB: FBlock `0x82` instance `00` in the MOST header, payload
+instances `0x1A`/`0x1B`/`0x1C` for street/distance/unit, and every text as ISO-8859-15 with the characters outside
+Latin-1 replaced by `?`. A Korean road name therefore arrived as `?????`. `src/android_auto/knob/cluster_hud.*` now
+keeps every one of those values in a profile that is read at start, so a car test is a settings file or one command
+line and no rebuild:
+
+| setting (`cluster.conf`) | command line | default (6WB) | F10 6WA + windshield HUD |
+|---|---|---|---|
+| `profile` | `--profile 6wb\|6wa-hud` | `6wb` | `6wa-hud` |
+| `fblock` | `--fblock 00\|02` | `00` | `02` (HUDTerminal instance 02) |
+| `encoding` | `--enc iso\|utf16\|utf8` | `iso` (0x01) | `utf16` (0x00) |
+| `street`/`dist`/`unit` | - | `0x1A`/`0x1B`/`0x1C` | `0x1A`/`0x1B`/`0` |
+| `dist_unit` | - | `0` | `1` (one field, max 5 characters) |
+| `icons`, `lanes`, `bar`, `area` | - | on | off / `0` |
+| `street_chars` | - | `15` | `15` |
+
+`/var/opt/hmi/data/rw/NbtAndroidAutoRT/cluster.conf` is copied into the runtime folder by `boot.sh`; without it the
+6WB defaults are used, which is also the rollback (or `--conf /dev/null`). `config/cluster-f10-6wa-hud.conf` is the
+ready-made F10 file.
+
+What the car still has to decide, one command each (nothing else running, route active):
+
+```
+./nbt_cluster --fblock 02 --texttest utf16 1A "강남대로"     # 0x82/02, UTF-16, street field
+./nbt_cluster --texttest utf16 1A "강남대로"                  # same on 0x82/00
+./nbt_cluster --fblock 02 --texttest utf8 1B "1.2"
+```
+
+The text packet is unchanged (`[inst u16][encoding u8][text][terminator]`), only the encoding byte and the conversion
+follow the profile: `01` ISO-8859-15 (one-byte terminator), `00` UTF-16 big endian and `02` UTF-8 (two resp. one byte
+terminator). The street field is cut in characters, not bytes, so a Korean name is not cut inside a character.
+
+**Not in the code:** the windshield HUD's drawing areas only exist after an iDrive route has run once (see upstream
+PR #70: `nbt_cluster` starts a short route on the nav unit itself). That wake-up route needs the car and is not part
+of REQ-091; until it exists the HUD profile only works when iDrive navigation has been used since the start.
+
+**Host tests** (encoding, packets, settings, then the reversing-camera timer of REQ-091 A2): `sh tests/host/run.sh`.

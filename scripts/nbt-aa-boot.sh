@@ -110,6 +110,9 @@ echo "native_service started pid=$!"
 if test -n "$BTINJECT"; then (sh $P/bt-inject.sh </dev/null >/dev/null 2>&1 &); echo 'bluetooth entry injection on'; fi
 if test -n "$IAP"; then (sh $P/iap.sh </dev/null >/dev/null 2>&1 &); echo 'ipod over bluetooth started'; fi
 
+# REQ-091 A4: cluster/HUD profile from the persistent package into RAM. Without cluster.conf nbt_cluster uses the
+# car-verified 6WB defaults (that is also the rollback).
+if test -e $P/cluster.conf; then cp $P/cluster.conf $R/cluster.conf; fi
 # REQ-091 A2: rollback flag of the key-frame ask after the reversing camera, and how long the decoder keeps its window
 # after the camera (decoder.recover, ms). Both are optional; without them the values of the code are used.
 if test -e $P/rvc-return.off; then cp $P/rvc-return.off $R/rvc-return.off; fi
