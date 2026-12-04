@@ -2,6 +2,22 @@
 
 Versions are named after the build date of the installer payload.
 
+## Unreleased (REQ-091 A5)
+
+Code complete, **not built for QNX here and not car-tested**. Touches the NBT system area only at its boundary: naming
+Android Auto as the iDrive start page would need approval (`docs/BOOT-AUTOSTART.md`); this branch does not do it.
+Rollback: `autostart.off` in the package directory, and `autostart.delay` (seconds, 10..300) tunes the first hold.
+
+- **A phone plugged in at start brings Android Auto without opening the page.** Until now the service only switched the
+  phone after `Multimedia -> Android Auto` had been opened once per start (`gate.mode`), and the page got the focus only
+  when it was opened. `boot.sh` now writes `autostart.mode` (unless `autostart.off`), `native_service` writes the HMI
+  request itself when it sees a phone on USB (`autostart.h`: `autostart_should_request`), and the page (`BootHold` in
+  `aa_entry_plugin.cpp`) puts iDrive on its hold state by itself after `autostart.delay` (default 30 s) - at most 3
+  times in the first two minutes, 30 s apart, and never once the driver opened the entry page. The decisions are pure
+  functions in `src/android_auto/autostart.h`.
+- Host checks: `tests/host/a5_autostart_test.cpp` (request, boot hold, cap, delay parsing and clamps) and syntax
+  checks of `native_service` and the plugin.
+
 ## Unreleased (REQ-091 B9)
 
 Code complete, **not built for QNX here and not car-tested** (`oneplus_native` changes: a QNX build is needed).

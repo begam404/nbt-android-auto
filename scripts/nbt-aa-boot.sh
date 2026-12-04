@@ -73,8 +73,22 @@ touch $R/hw.mode
 rm -f $R/res720
 if test -e $P/res720; then touch $R/res720; echo 'res720 on'; fi
 rm -f $R/wal.args $R/shadow.path
-# the plugin page exists: the phone is only switched after the page was opened once
-if test -e /fs/ram3/nbt-aa-hidden -o -e /fs/ram3/nbt-aa-request; then touch $R/gate.mode; fi
+# The plugin page exists: the phone is only switched after the page was opened once (or, with REQ-091 A5's autostart,
+# after native_service itself saw a phone on USB: /fs/ram3/nbt-aa-native/autostart.mode). autostart.off -> the old rule.
+rm -f $R/autostart.mode $R/autostart.delay
+if test -e $P/autostart.off; then
+  if test -e /fs/ram3/nbt-aa-hidden -o -e /fs/ram3/nbt-aa-request; then touch $R/gate.mode; fi
+  echo 'autostart: off (autostart.off) - the page switches the phone'
+else
+  touch $R/gate.mode
+  touch $R/autostart.mode
+  if test -f $P/autostart.delay; then cp $P/autostart.delay $R/autostart.delay; fi
+  if test -f $R/autostart.delay; then
+    echo "autostart: on (a phone at boot starts Android Auto, first hold after `sed 1q $R/autostart.delay` s)"
+  else
+    echo 'autostart: on (a phone at boot starts Android Auto, first hold after 30 s)'
+  fi
+fi
 # Decoder picture path (2026-11-24): nbt_decoder (valinet's decoder, GPLv3) shows the phone's 1280x720 picture sharp on the
 # whole 1280x480 display at 30 pictures/s, instead of the stock player's 800 pixels stretched. Used when it is installed.
 #   touch $P/decoder.off   the old picture path again (from the next start of the head unit)

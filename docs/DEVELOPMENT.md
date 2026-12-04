@@ -125,7 +125,8 @@ Covers `audio_source` (REQ-091 A1: which sound source is live - the module `scri
 `nbt_aa_wms`, `nbt_ipod_tap`, `nbt_a2i_play` and `native_service`), `cluster_hud` (text encodings, the 0x210 text
 packet, the cluster/HUD profile and its settings file), `rvc_return` (the key-frame ask after the reversing camera),
 `entry_label` (REQ-091 B8: the entry name follows the phone kind), `dpi_menu` (REQ-091 B10: the dpi button's cycle and
-files) and `aa_mic` (REQ-091 B9: the car microphone's conversion to 16 kHz mono for the Assistant).
+files), `aa_mic` (REQ-091 B9: the car microphone's conversion to 16 kHz mono for the Assistant) and `autostart`
+(REQ-091 A5: the service's request and the page's boot hold).
 `tests/host/check_hmi_resources.py` checks the page package (XML ids and references, text ids per language, Korean text),
 `check_dpi_page.py` checks the button's page part (page 31, action 27, models 71/72, unique ids, every reference, text
 ids 31..38 in every language) and `check_capture.sh` compiles `aa_mic.cpp` and `aa_video_capture.cpp` against a stand-in
