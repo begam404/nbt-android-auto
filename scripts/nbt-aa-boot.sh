@@ -73,8 +73,22 @@ touch $R/hw.mode
 rm -f $R/res720
 if test -e $P/res720; then touch $R/res720; echo 'res720 on'; fi
 rm -f $R/wal.args $R/shadow.path
-# the plugin page exists: the phone is only switched after the page was opened once
-if test -e /fs/ram3/nbt-aa-hidden -o -e /fs/ram3/nbt-aa-request; then touch $R/gate.mode; fi
+# The plugin page exists: the phone is only switched after the page was opened once (or, with REQ-091 A5's autostart,
+# after native_service itself saw a phone on USB: /fs/ram3/nbt-aa-native/autostart.mode). autostart.off -> the old rule.
+rm -f $R/autostart.mode $R/autostart.delay
+if test -e $P/autostart.off; then
+  if test -e /fs/ram3/nbt-aa-hidden -o -e /fs/ram3/nbt-aa-request; then touch $R/gate.mode; fi
+  echo 'autostart: off (autostart.off) - the page switches the phone'
+else
+  touch $R/gate.mode
+  touch $R/autostart.mode
+  if test -f $P/autostart.delay; then cp $P/autostart.delay $R/autostart.delay; fi
+  if test -f $R/autostart.delay; then
+    echo "autostart: on (a phone at boot starts Android Auto, first hold after `sed 1q $R/autostart.delay` s)"
+  else
+    echo 'autostart: on (a phone at boot starts Android Auto, first hold after 30 s)'
+  fi
+fi
 # Decoder picture path (2026-11-24): nbt_decoder (valinet's decoder, GPLv3) shows the phone's 1280x720 picture sharp on the
 # whole 1280x480 display at 30 pictures/s, instead of the stock player's 800 pixels stretched. Used when it is installed.
 #   touch $P/decoder.off   the old picture path again (from the next start of the head unit)
@@ -129,6 +143,21 @@ else
   NBT_PTT_ASSISTANT=1
   export NBT_PTT_ASSISTANT
   echo 'voice button: long press starts the Assistant'
+fi
+# Call (REQ-091 A3): the phone's call reaches the car over Android Auto's phone status channel (patches/0004), and the
+# cluster shows the caller and the duration in its text fields. The call AUDIO stays on Bluetooth HFP as before.
+#   touch $P/call.off      no phone status channel and no phone.state: the phone's status is not asked for at all
+#   touch $P/call-hud.off  the cluster keeps its navigation display during calls (the page still re-holds)
+if test -e $P/call.off; then
+  NBT_AA_PHONE=0
+  export NBT_AA_PHONE
+  echo 'call status: off (call.off)'
+else
+  echo 'call status: phone status channel on (cluster shows caller and duration)'
+fi
+if test -e $P/call-hud.off; then
+  NBT_AA_CALL_HUD=0
+  export NBT_AA_CALL_HUD
 fi
 cd $R
 NBT_VID_DPI=$DPI NBT_VID_INSETS=0,180,0,0 LD_LIBRARY_PATH=/opt/mm/lib:/opt/mm/lib/cinemo:/lib:/usr/lib ./native_service </dev/null >/dev/null 2>&1 &

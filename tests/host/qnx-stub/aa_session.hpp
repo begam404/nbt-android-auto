@@ -4,7 +4,21 @@
 #define REQ091_STUB_AA_SESSION_HPP
 #include <stddef.h>
 #include <stdint.h>
+#include <string>
+#include <vector>
 namespace nbt {
+// REQ-091 A3: the phone status types of patches/0004-nbt-aad-telephony-phone-status.patch
+struct PhoneStatusCall {
+    uint32_t state;
+    uint32_t duration_seconds;
+    std::string number;
+    std::string caller;
+};
+struct PhoneStatusInfo {
+    std::vector<PhoneStatusCall> calls;
+    uint32_t signal_strength;
+    bool has_signal;
+};
 class AASession {
 public:
     bool start(int) { return true; }
@@ -24,6 +38,7 @@ public:
     template <class A, class B> void setAudioStateCallback(A, B) {}
     template <class A, class B> void setAudioFrameCallback(A, B) {}
     template <class A, class B> void setMicRequestCallback(A, B) {}
+    template <class A, class B> void setPhoneStatusCallback(A, B) {}
     void setVideoAckGate(bool) {}
 };
 } // namespace nbt

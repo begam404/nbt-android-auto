@@ -26,6 +26,7 @@
 //                    [--texttest ENC INST TEXT]
 //        Needs LD_LIBRARY_PATH=/opt/sys/lib:/lib:/usr/lib (DSI library).
 #include "cluster_hud.hpp"
+#include "../phone_call.hpp"
 #include "most/client.hpp"
 #include <ctype.h>
 #include <math.h>
@@ -58,6 +59,10 @@ const uint8_t kLaneLine = 0x03;                      // lane outlines
 const uint8_t kLine = 0x06;                          // outline width (219): 0x16 was far too thick (car 2026-11-08)
 const char* const kNav = "/fs/ram3/nbt-aa-native/nav.state";
 const char* const kAaState = "/fs/ram3/nbt-aa-state";
+// REQ-091 A3: the phone's call, written by the AA session from its phone status channel (patches/0004). Off: call-hud.off
+// in the package directory (or NBT_AA_CALL_HUD=0), which leaves the cluster to the navigation exactly as before.
+const char* const kPhone = "/fs/ram3/nbt-aa-native/phone.state";
+const char* const kCallHudOff = "/var/opt/hmi/data/rw/NbtAndroidAutoRT/call-hud.off";
 
 nbt::most::Client g_most;
 
@@ -859,6 +864,14 @@ int main(int argc, char** argv) {
     int drawn = -1000; long long drawnAngle = -999; std::string drawnExits, drawnLanes;
     std::string shownStreet = "\x01", shownDist = "\x01", shownUnit = "\x01", shownShield;
     int lastBar = -1; unsigned lastBmw = 0;
+    // REQ-091 A3: the phone call in the same text fields (caller, duration). A call takes the fields for itself and the
+    // navigation arrow steps aside; after the call the navigation is drawn again from scratch.
+    const char* callHudEnv = getenv("NBT_AA_CALL_HUD");
+    const bool callHud = phone_call::enabled(callHudEnv, access(kCallHudOff, F_OK) == 0);
+    bool callShown = false;
+    long long callSince = 0;
+    std::string shownCallName = "\x01", shownCallDur = "\x01";
+    if (!callHud) printf("[cluster] call display off (call-hud.off)\n");
     while (!g_stop && (!seconds || nowMs() - t0 < seconds * 1000LL)) {
         const long long t = nowMs();
         Nav n;
@@ -873,8 +886,49 @@ int main(int argc, char** argv) {
         } else haveNav = readNav(n);
         const bool fresh = haveNav && time(0) - n.mtime < 15;   // the phone updates the position about every second while it guides
         const bool bmw = t < g_bmwUntil;
+        // REQ-091 A3: a call in progress and Android Auto running (the phone status channel is only written then)
+        phone_call::Call call;
+        const bool callOn = callHud && !bmw && phone_call::readFile(kPhone, call) && call.active && (demo || aaRunning());
+        if (callOn) {
+            if (!callShown) {
+                printf("[cluster] call: '%s' '%s' state %d, duration %d s\n", call.caller.c_str(), call.number.c_str(),
+                       call.state, call.duration_s);
+                if (shown) {
+                    visible(kOther, false); clearInst(kDraw); visible(kDraw, false);
+                    if (g_profile.lanes) { visible(kLanesAlt, false); clearInst(kLanes); visible(kLanes, false); }
+                    if (g_profile.bar) visible(kBar, false);
+                }
+                if (g_profile.areaInst) visible(g_profile.areaInst, true);
+                showTextFields(true);
+                callShown = true;
+                callSince = t;
+                shownCallName = shownCallDur = "\x01";
+                // the navigation starts over once the call is done
+                shown = false; barShown = false; lastBar = -1; drawn = -1000; drawnLanes = drawnExits = "";
+                shownStreet = shownDist = shownUnit = "\x01"; shownShield.clear();
+            }
+            std::string name = phone_call::fitName(phone_call::displayName(call),
+                                                   g_profile.streetChars ? g_profile.streetChars : phone_call::kDefaultNameChars);
+            if (name != shownCallName) { textField(0, name); shownCallName = name; }
+            const std::string dur = phone_call::durationText(
+                phone_call::elapsedSeconds(call.duration_s, callSince ? t - callSince : 0));
+            if (dur != shownCallDur) {
+                textField(1, dur);
+                if (!g_profile.distUnitCombined && g_profile.unitInst) textField(2, "");   // "12:34" carries no unit
+                shownCallDur = dur;
+            }
+        } else if (callShown) {
+            printf("[cluster] call ended\n");
+            callShown = false;
+            textField(0, ""); textField(1, ""); textField(2, "");
+            showTextFields(false);
+            if (g_profile.areaInst) visible(g_profile.areaInst, false);
+            shownCallName = shownCallDur = "\x01";
+            shownStreet = shownDist = shownUnit = "\x01";
+            drawn = -1000;
+        }
         if (g_bmwResults != lastBmw) { if (!bmw || shown) printf("[cluster] iDrive navigation draws: yielding\n"); lastBmw = g_bmwResults; }
-        const bool want = !bmw && fresh && (n.status == 1 || n.status == 3) && (demo || aaRunning());
+        const bool want = !callShown && !bmw && fresh && (n.status == 1 || n.status == 3) && (demo || aaRunning());
         if (want && !shown) {
             printf("[cluster] show (AA navigation active)\n");
             visible(kOther, false); clearInst(kDraw);
@@ -955,7 +1009,7 @@ int main(int argc, char** argv) {
         }
         usleep(250000);
     }
-    if (shown && !(nowMs() < g_bmwUntil)) {
+    if ((shown || callShown) && !(nowMs() < g_bmwUntil)) {
         clearInst(kDraw); textField(0, ""); textField(1, ""); textField(2, "");
         visible(kIconA, false); visible(kIconB, false);
         if (g_profile.lanes) { clearInst(kLanes); visible(kLanes, false); }

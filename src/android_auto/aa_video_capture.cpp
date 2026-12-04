@@ -18,6 +18,7 @@
 #include "h264_sps_timing.hpp"
 #include "rvc_return.hpp"
 #include "aa_mic.h"
+#include "phone_call.hpp"
 #include <sys/socket.h>
 #include <sys/select.h>
 #include <sys/stat.h>
@@ -830,10 +831,69 @@ void mic_request(bool open, void* user) {
     }
 }
 
+// ===== Android Auto phone status (service 13): the phone's call, for the cluster (REQ-091 A3) =====================
+// The phone sends caller name/number, call state and duration on its phone status channel (message 0x8001 PhoneStatus).
+// patches/0004-nbt-aad-telephony-phone-status.patch adds the service to the SDR and parses the message; here it becomes a
+// small RAM file that nbt_cluster and the HMI page read: /fs/ram3/nbt-aa-native/phone.state (phone_call.hpp). The call
+// AUDIO is untouched: it stays on Bluetooth HFP between the phone and the TCB, this is only what the cluster shows.
+// Off: NBT_AA_PHONE=0 or /var/opt/hmi/data/rw/NbtAndroidAutoRT/call.off.
+phone_call::Call g_call;
+unsigned g_call_seq;
+long long g_call_last_write;
+long long g_call_seen;          // when call=1 first arrived (the fallback duration)
+const char* const kCallOff = "/var/opt/hmi/data/rw/NbtAndroidAutoRT/call.off";
+const char* const kPhoneState = "/fs/ram3/nbt-aa-native/phone.state";
+
+void call_write()
+{
+    std::string text;
+    phone_call::writeState(text, g_call, ++g_call_seq);
+    const std::string tmp = std::string(kPhoneState) + ".tmp";
+    FILE* f = fopen(tmp.c_str(), "w");
+    if (!f)
+        return;
+    const bool ok = fwrite(text.data(), 1, text.size(), f) == text.size();
+    fclose(f);
+    if (ok)
+        rename(tmp.c_str(), kPhoneState);
+    g_call_last_write = now_ms();
+}
+
+// AASession phone status callback (session thread): copy, then write the file - never block.
+void phone_status(const nbt::PhoneStatusInfo& st, void*)
+{
+    phone_call::Call c;
+    if (!st.calls.empty()) {
+        c.active = true;
+        c.state = (int)st.calls[0].state;
+        c.duration_s = (int)st.calls[0].duration_seconds;
+        c.caller = st.calls[0].caller;
+        c.number = st.calls[0].number;
+    }
+    const bool changed = c.active != g_call.active || c.state != g_call.state || c.caller != g_call.caller ||
+                         c.number != g_call.number;
+    const bool started = c.active && !g_call.active;
+    const bool ended = !c.active && g_call.active;
+    // the duration grows while a call runs: rewrite at most once per 5 s, always on a real change
+    const bool due = changed || now_ms() - g_call_last_write >= 5000;
+    if (started)
+        g_call_seen = now_ms();
+    g_call = c;
+    if (!due)
+        return;
+    if (started)
+        printf("AA_CALL in: state %d, caller '%s', number '%s', duration %d s\n", c.state, c.caller.c_str(),
+               c.number.c_str(), c.duration_s);
+    else if (ended)
+        printf("AA_CALL ended (state %d after %d s)\n", c.state, c.duration_s);
+    else if (changed)
+        printf("AA_CALL state %d, caller '%s', duration %d s\n", c.state, c.caller.c_str(), c.duration_s);
+    call_write();
+}
+
 // media.state is rewritten atomically whenever something changes; "track" counts the song changes, "cover" is the size
 // of media.cover (0 = none; the picture itself is written before the state file names it).
-const char* const kMediaState = "/fs/ram3/nbt-aa-native/media.state";
-const char* const kMediaCover = "/fs/ram3/nbt-aa-native/media.cover";
+const char* const kMediaState = "/fs/ram3/nbt-aa-native/media.state";const char* const kMediaCover = "/fs/ram3/nbt-aa-native/media.cover";
 
 struct MediaInfo {
     int state;
@@ -1253,6 +1313,19 @@ extern "C" int nbt_video_capture_run(nbt_capture_transfer transfer, void* contex
                 printf("AA_MIC off (NBT_AA_MIC=0 or mic.off)\n");
             }
         }
+        // REQ-091 A3: the phone's calls (phone status channel, patches/0004-nbt-aad-telephony-phone-status.patch)
+        g_call = phone_call::Call();
+        g_call_seq = 0;
+        g_call_last_write = 0;
+        g_call_seen = 0;
+        if (phone_call::enabled(getenv("NBT_AA_PHONE"), access(kCallOff, F_OK) == 0)) {
+            session.setPhoneStatusCallback(phone_status, 0);
+            call_write();                       // call=0 from the start, so the cluster never reads a stale call
+            printf("AA_CALL enabled (channel 13)\n");
+        } else {
+            unlink(kPhoneState);
+            printf("AA_CALL off (NBT_AA_PHONE=0 or call.off)\n");
+        }
         if (getenv("NBT_AA_AUDIO_FIFO")) {
             pthread_t audio_thread;
             g_audio_stop = false;
@@ -1431,6 +1504,7 @@ extern "C" int nbt_video_capture_run(nbt_capture_transfer transfer, void* contex
         unlink("/fs/ram3/nbt-aa-native/nav.state");
         unlink(kMediaState);
         unlink(kMediaCover);
+        unlink(kPhoneState);      // REQ-091 A3: no call from a session that ended
     }
     // USB reader's individual transfer is bounded; no cancellation of a live URB.
     pthread_join(thread, 0);
