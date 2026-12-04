@@ -50,3 +50,14 @@ if test -f tests/host/a1_audio_test.cpp; then
   $CXX -std=c++98 -O1 -Wall -Wextra -Werror tests/host/a1_audio_test.cpp "$OUT/audio_source.o" -o "$OUT/a1"
   "$OUT/a1"
 fi
+# B10: the dpi button (cycle, file value, label) and its page part
+if test -f tests/host/b10_dpi_test.cpp; then
+  $CXX -std=c++98 -O1 -Wall -Wextra -Werror tests/host/b10_dpi_test.cpp -o "$OUT/b10"
+  "$OUT/b10"
+fi
+if test -f tests/host/check_dpi_page.py; then
+  python3 tests/host/check_dpi_page.py
+fi
+if test -f tests/host/check_plugin.sh; then
+  CXX="$CXX" sh tests/host/check_plugin.sh
+fi

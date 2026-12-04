@@ -123,8 +123,11 @@ sh tests/host/run.sh
 
 Covers `audio_source` (REQ-091 A1: which sound source is live - the module `scripts/build-qnx.sh` compiles into
 `nbt_aa_wms`, `nbt_ipod_tap`, `nbt_a2i_play` and `native_service`), `cluster_hud` (text encodings, the 0x210 text
-packet, the cluster/HUD profile and its settings file) and `rvc_return` (the key-frame ask after the reversing
-camera). `g++`/`gcc`, `clang++`/`clang` or `zig c++`/`zig cc` is enough. A `CXX` or `CC` you set yourself is used
+packet, the cluster/HUD profile and its settings file), `rvc_return` (the key-frame ask after the reversing camera)
+and `dpi_menu` (REQ-091 B10: the dpi button's cycle and files). `check_dpi_page.py` checks the button's page part
+(page 31, action 27, models 71/72, unique ids, every reference, text ids 31..38 in every language).
+`check_plugin.sh` compiles the HMI plugin file against a QNX `spawn.h` stub - the car's HMI libraries are needed to
+link it, not to compile it. `g++`/`gcc`, `clang++`/`clang` or `zig c++`/`zig cc` is enough. A `CXX` or `CC` you set yourself is used
 as it is (`CC` is taken from a `CXX` that ends in `g++`, `clang++` or `zig c++` when it is not set).
 
 ## Installer and release

@@ -74,10 +74,51 @@ ENGLISH = {
     29: 'Reset refused by the unit',
     30: 'No answer from gateway',
 }
+# REQ-091 B10: the dpi button's lines (text ids 31..38). They live outside the dictionaries above so that this change
+# merges into the Korean file of REQ-091 B8 without touching it; every language gets them, Korean if it exists, the
+# English line otherwise.
+DPI_ENGLISH = {
+    31: 'DPI 120',
+    32: 'DPI 140',
+    33: 'DPI 150',
+    34: 'DPI 160',
+    35: 'DPI: default',
+    36: 'Restart the service',
+    37: 'No effect with decoder',
+    38: 'DPI button off',
+}
+DPI_GERMAN = {
+    31: 'DPI 120',
+    32: 'DPI 140',
+    33: 'DPI 150',
+    34: 'DPI 160',
+    35: 'DPI: Standard',
+    36: 'Dienst neu starten',
+    37: 'Mit Decoder wirkungslos',
+    38: 'DPI-Taste aus',
+}
+DPI_KOREAN = {
+    31: 'DPI 120',
+    32: 'DPI 140',
+    33: 'DPI 150',
+    34: 'DPI 160',
+    35: 'DPI: 기본값',
+    36: '서비스 재시작 필요',
+    37: '디코더 모드에선 무효',
+    38: 'DPI 버튼 꺼짐',
+}
+
+
+def dpi_lines(language):
+    return dict(DPI_GERMAN if language == 'de' else DPI_KOREAN if language == 'ko' else DPI_ENGLISH)
+
+
 languages = ['de', 'en-UK', 'en-US', 'es-US', 'es-ES', 'fr-FR', 'fr-CA', 'it', 'pt', 'ru']
 with zipfile.ZipFile(output / 'NbtAndroidAuto_ALL_Texts.zip', 'w', zipfile.ZIP_DEFLATED) as archive:
     for language in languages:
         texts = GERMAN if language == 'de' else ENGLISH
+        texts = dict(texts)
+        texts.update(dpi_lines(language))   # REQ-091 B10
         body = '100000=' + language + '\n' + ''.join('%d=%s\n' % (k, v) for k, v in sorted(texts.items()))
         archive.writestr(language + '.txt', body)
 with zipfile.ZipFile(output / 'NbtAndroidAuto_ALL_Images.zip', 'w'):

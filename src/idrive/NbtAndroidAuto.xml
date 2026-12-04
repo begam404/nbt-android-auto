@@ -13,6 +13,9 @@
       <hmiAction id="26" target="30"/>
       <!-- restart of the Android Auto service only (not the head unit) -> inert page 32, then back to 10 -->
       <hmiAction id="28" target="32"/>
+      <!-- dpi button -> inert page 31: the plugin cycles the phone's dpi and writes vid.dpi/mode.dpi; page 31 says
+           that a service restart (button 28) applies it (REQ-091 B10) -->
+      <hmiAction id="27" target="31"/>
       <!-- "NBT neu starten" (from valinet's fork): page 33 asks, its button leads to the inert page 34, whose focus
            runs nbt_reset (restart of the whole head unit) -->
       <hmiAction id="80" target="33"/>
@@ -35,6 +38,9 @@
       <textIdModel id="83" textId="22" preinst="false"/>
       <textIdModel id="84" textId="23" preinst="false"/>
       <textIdModel id="85" textId="24" preinst="false"/>
+      <!-- REQ-091 B10: the dpi button's value and the note of page 31; the plugin updates both at run time -->
+      <textIdModel id="71" textId="35" preinst="false"/>
+      <textIdModel id="72" textId="36" preinst="false"/>
     </models>
     <events>
       <!-- iDrive performs each focus event at most 11 times per start of the HMI (valinet's car 2026-11-18, "FocusEvent
@@ -468,6 +474,7 @@
           <button id="68" action="28" model="25" text="Android Auto neu starten"/>
           <button id="61" action="26" model="6" text="Decoder: Software"/>
           <button id="86" action="80" model="82" text="NBT neu starten"/>
+          <button id="90" action="27" model="71" text="DPI 140"/>
           <label id="63" model="8" text="Gilt nach NBT-Neustart"><properties><property id="2" value="false"/></properties></label>
         </components>
       </hmiState>
@@ -475,6 +482,12 @@
       <hmiState id="30" parentId="10" textModel="3" text="Android Auto">
         <components>
           <label id="66" model="9" text="Gilt nach NBT-Neustart"/>
+        </components>
+      </hmiState>
+      <!-- dpi page: nothing selectable, the plugin changes the value (or says why not) and returns to page 10 -->
+      <hmiState id="31" parentId="10" textModel="3" text="Android Auto">
+        <components>
+          <label id="62" model="72" text="Dienst neu starten"/>
         </components>
       </hmiState>
       <hmiState id="32" parentId="10" textModel="3" text="Android Auto">
