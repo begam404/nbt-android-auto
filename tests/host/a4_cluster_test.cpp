@@ -1,6 +1,6 @@
 // Host tests for REQ-091 A4: cluster_hud (text encodings, the 0x210 text packet, the cluster/HUD profile and its
 // settings file). Build and run on any PC:  sh tests/host/run.sh     (g++ / clang++ / zig c++, no QNX, no head unit)
-// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+// SPDX-License-Identifier: GPL-3.0-only
 #include "../../src/android_auto/knob/cluster_hud.hpp"
 
 #include <stdio.h>

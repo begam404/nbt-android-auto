@@ -1,5 +1,5 @@
 // rvc_return - Android Auto's picture back after the reversing camera (REQ-091 A2).
-// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+// SPDX-License-Identifier: GPL-3.0-only
 //
 // What happens today (upstream issues #42 / #55 / #67, PR #47 for CarPlay): the reversing camera takes the screen, the
 // Android Auto page is hidden (/fs/ram3/nbt-aa-hidden exists) and the phone gets VIDEO_FOCUS_NATIVE, so it stops sending

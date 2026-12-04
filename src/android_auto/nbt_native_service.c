@@ -41,6 +41,7 @@
 #include <time.h>
 
 #include "audio_source.h"
+#include "autostart.h"
 
 #define RUNTIME_DIR "/fs/ram3/nbt-aa-native"
 #define HMI_STATE_FILE "/fs/ram3/nbt-aa-state"
@@ -674,7 +675,7 @@ int main(int argc, char** argv)
     Child ndec = {0, 0};    /* decoder mode: nbt_decoder, started once and kept across sessions and service runs */
     (void)argv;
     int guard = -1, lock = -1, bus, device, type, attempts = 0;
-    int live = 0, wal = 0, gate = 0, hw = 0, res720 = 0, center = 0, ana = 0, right = 0, dmode = 0; /* mode switches */
+    int live = 0, wal = 0, gate = 0, autostart = 0, hw = 0, res720 = 0, center = 0, ana = 0, right = 0, dmode = 0; /* mode switches */
     unsigned session = 0;
     char bus_text[16], device_text[16], shadow[200], walargs[160], *wargv[16], ndecargs[160], *ndargv[16];
 
@@ -821,6 +822,9 @@ int main(int argc, char** argv)
         split(walargs, wargv + 1, 15);
     }
     gate = access("gate.mode", F_OK) == 0;
+    /* REQ-091 A5: autostart.mode (written by boot.sh unless autostart.off is in the package): the service writes the HMI
+     * request itself as soon as a phone is on USB, so the driver does not have to open the page once per start. */
+    autostart = access("autostart.mode", F_OK) == 0;
     /* Hardware video mode (hw.mode, car-proven path 2026-11-07): the decoder renders into the stock video window
      * (decode_runner "screen"), nbt_hwvideo asks VideoApp for the video connection and shows it in front of iDrive.
      * No YUV FIFO, no RGBA conversion, no WAL sprites. Takes precedence over wal.args. */
@@ -975,7 +979,18 @@ int main(int argc, char** argv)
         /* Optional HMI gate (file gate.mode in the runtime directory): the phone is only touched after the Android Auto
          * page in the HMI was opened, which creates /fs/ram3/nbt-aa-request (see src/idrive/aa_entry_plugin.cpp). */
         if (gate && access(HMI_REQUEST_FILE, F_OK)) {
-            find_phone(&bus, &device);
+            const int found = find_phone(&bus, &device);
+            /* REQ-091 A5: a phone is plugged in at this start of the head unit - behave as if the page had been opened.
+             * The HMI page then puts iDrive on its hold state itself (aa_entry_plugin, BootHold). */
+            if (autostart_should_request(autostart, 1, 0, found)) {
+                int fd = open(HMI_REQUEST_FILE, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+                if (fd >= 0) {
+                    close(fd);
+                    note("autostart: phone present, request written without the page");
+                    report("waiting_for_hmi", session);
+                    continue;                       /* the next pass starts the session */
+                }
+            }
             report("waiting_for_hmi", session);
             sleep(1);
             continue;

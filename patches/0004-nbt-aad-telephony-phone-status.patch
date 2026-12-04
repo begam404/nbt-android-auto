@@ -1,0 +1,283 @@
+NBT-AAD patch: phone status channel (service 13) for the car's own call display (REQ-091 A3).
+Used by src/android_auto/aa_video_capture.cpp (phone.state) and src/android_auto/knob/nbt_cluster.cpp (caller, duration).
+Upstream: https://github.com/Sq00ky/Supra-iDrive6-Android-Auto commit 41975f2 (PolyForm Noncommercial 1.0.0).
+Apply AFTER scripts/aa_session_overlay.py and patches/0001..0003 (sorted); scripts/build_all.py does that.
+
+What it adds:
+  - sdr_builder: addPhoneStatusChannel() appends Service{ id = 13, phone_status_service (field 10) = empty } when the
+    canned DHU manifest has no service 13 (NBT_PHONE_STATUS=0 leaves it out). Without the service the phone never opens
+    the channel.
+  - aa_session: setPhoneStatusCallback() and parsing of message 0x8001 on that channel
+    (PhoneStatus { repeated Call calls = 1; signal_strength = 2 }, Call { state = 1, call_duration_seconds = 2,
+    caller_number = 3, caller_id = 4, caller_number_type = 5, thumbnail = 6 }; GAL control.proto field numbers).
+    The phone's state enum is passed through unread (it differs between phone versions) and logged on change.
+  - Nothing is answered on the channel; the phone keeps owning telephony (HFP audio stays on Bluetooth).
+Checked: both files compile with zig c++ -std=c++98 -Wall -Wextra (host, OpenSSL headers stubbed); not built for QNX,
+not tried in a car.
+
+diff --git a/milestone-7/src/aa_session.cpp b/milestone-7/src/aa_session.cpp
+index ffff987..f60696b 100644
+--- a/milestone-7/src/aa_session.cpp
++++ b/milestone-7/src/aa_session.cpp
+@@ -73,6 +73,8 @@ AASession::AASession()
+     video_granted_ = 0;
+     video_used_ = 0;
+     video_gate_wait_s_ = 0;
++    phone_cb_ = NULL;
++    phone_user_data_ = NULL;
+     mic_open_ = false;
+     mic_sent_ = 0;
+     audio_frames_[0] = audio_frames_[1] = audio_frames_[2] = 0;
+@@ -173,6 +175,11 @@ void AASession::setNavStatusCallback(NavStatusCallback cb, void* user_data) {
+     nav_user_data_ = user_data;
+ }
+ 
++void AASession::setPhoneStatusCallback(PhoneStatusCallback cb, void* user_data) {
++    phone_cb_ = cb;
++    phone_user_data_ = user_data;
++}
++
+ bool AASession::micOpen() {
+     pthread_mutex_lock(&touch_mutex_);
+     bool o = mic_open_;
+@@ -871,6 +878,10 @@ bool AASession::sendServiceDiscoveryResponse() {
+         plain_sdr.insert(plain_sdr.end(), sdr.begin(), sdr.end());
+     }
+ 
++    /* REQ-091 A3: the phone status service (channel 13) in the SDR, so the phone reports its calls; appending to
++     * plain_sdr adds a top-level field to the same message body that starts after the 2-byte message id. */
++    addPhoneStatusChannel(plain_sdr);
++
+     // Remember what each audio sink offered: the phone names its choice by position in START_INDICATION.
+     for (int i = 0; i < AUDIO_NSTREAMS; ++i) {
+         const uint8_t ch = audioChannelForStream(kAudioLogOrder[i]);
+@@ -978,8 +989,77 @@ static uint32_t pbFirstVarint(const std::vector<uint8_t>& d, size_t off, uint32_
+     return 0xFFFFFFFFu;
+ }
+ 
+-bool AASession::sendSensorStartResponse(uint8_t channel, bool ok) {
+-    uint8_t plain[4] = { 0x80, 0x02, 0x08, (uint8_t)(ok ? 0x00 : 0x01) };
++// ---- PhoneStatus (service 13, message 0x8001) ----------------------------------------------------------------------
++// Wire layout of the phone status service (GAL reference, control.proto; the APK uses the same field numbers):
++//   PhoneStatus { repeated Call calls = 1; optional uint32 signal_strength = 2; }
++//   Call { optional uint32 state = 1; optional uint32 call_duration_seconds = 2; optional string caller_number = 3;
++//          optional string caller_id = 4; optional string caller_number_type = 5; optional bytes thumbnail = 6; }
++// The state enum differs between phone versions (1 in call / 2 on hold / 3 hanging up / 4 incoming on the GAL
++// reference, idle 0 / incoming 1 / outgoing 2 / active 3 / hold 4 on newer phones). It is handed out unread; the
++// consumer decides what it means and the car log shows the numbers.
++static bool pbReadVarint(const std::vector<uint8_t>& d, size_t& i, uint64_t& v) {
++    v = 0;
++    int sh = 0;
++    while (i < d.size() && sh < 64) {
++        const uint8_t b = d[i++];
++        v |= (uint64_t)(b & 0x7F) << sh;
++        if (!(b & 0x80)) return true;
++        sh += 7;
++    }
++    return false;
++}
++
++static void parsePhoneStatus(const std::vector<uint8_t>& d, size_t off, PhoneStatusInfo& out) {
++    out.calls.clear();
++    out.signal_strength = 0;
++    out.has_signal = false;
++    size_t i = off;
++    while (i < d.size()) {
++        uint64_t tag;
++        if (!pbReadVarint(d, i, tag)) return;
++        const uint32_t field = (uint32_t)(tag >> 3), wire = (uint32_t)(tag & 7);
++        if (wire == 0) {
++            uint64_t v;
++            if (!pbReadVarint(d, i, v)) return;
++            if (field == 2) { out.signal_strength = (uint32_t)v; out.has_signal = true; }
++        } else if (wire == 2) {
++            uint64_t len;
++            if (!pbReadVarint(d, i, len)) return;
++            if (len > d.size() - i) return;
++            if (field == 1) {   // one Call
++                PhoneStatusCall c;
++                c.state = 0;
++                c.duration_seconds = 0;
++                size_t j = i, end = i + (size_t)len;
++                while (j < end) {
++                    uint64_t t2;
++                    if (!pbReadVarint(d, j, t2)) break;
++                    const uint32_t f = (uint32_t)(t2 >> 3), w = (uint32_t)(t2 & 7);
++                    if (w == 0) {
++                        uint64_t v;
++                        if (!pbReadVarint(d, j, v)) break;
++                        if (f == 1) c.state = (uint32_t)v;
++                        else if (f == 2) c.duration_seconds = (uint32_t)v;
++                    } else if (w == 2) {
++                        uint64_t l;
++                        if (!pbReadVarint(d, j, l) || l > end - j) break;
++                        if (f == 3) c.number.assign((const char*)&d[j], (size_t)l);
++                        else if (f == 4) c.caller.assign((const char*)&d[j], (size_t)l);
++                        j += (size_t)l;
++                    } else if (w == 5) j += 4;
++                    else if (w == 1) j += 8;
++                    else break;
++                }
++                if (out.calls.size() < 8) out.calls.push_back(c);
++            }
++            i += (size_t)len;
++        } else if (wire == 5) i += 4;
++        else if (wire == 1) i += 8;
++        else return;
++    }
++}
++
++bool AASession::sendSensorStartResponse(uint8_t channel, bool ok) {    uint8_t plain[4] = { 0x80, 0x02, 0x08, (uint8_t)(ok ? 0x00 : 0x01) };
+     std::vector<uint8_t> enc;
+     if (cryptor_.encrypt(plain, sizeof(plain), enc)) {
+         return sendFrame(channel, 0x0B, &enc[0], enc.size());
+@@ -1250,6 +1330,29 @@ void AASession::sessionLoop() {
+                 if (nav_cb_)
+                     nav_cb_(msg_id, frame_data.size() > 2 ? &frame_data[2] : NULL,
+                             frame_data.size() > 2 ? frame_data.size() - 2 : 0, nav_user_data_);
++            } else if (channel == 13 && msg_id == 0x8001) {
++                // Phone status channel (service 13): the phone's calls, for the car's own call display (REQ-091 A3). Nothing
++                // is answered. Calls whose state or duration changed are logged, so a car test shows the phone's enum.
++                PhoneStatusInfo st;
++                parsePhoneStatus(frame_data, 2, st);
++                static uint32_t last_count = 0xFFFFFFFFu;
++                static uint32_t last_state = 0xFFFFFFFFu;
++                static uint32_t last_duration = 0xFFFFFFFFu;
++                const uint32_t count = (uint32_t)st.calls.size();
++                const uint32_t state = count ? st.calls[0].state : 0xFFFFFFFFu;
++                const uint32_t duration = count ? st.calls[0].duration_seconds : 0xFFFFFFFFu;
++                if (count != last_count || state != last_state || (duration / 10) != (last_duration / 10)) {
++                    last_count = count;
++                    last_state = state;
++                    last_duration = duration;
++                    if (!count)
++                        printf("[AASession] phone status ch13: no call\n");
++                    else
++                        printf("[AASession] phone status ch13: %u call(s), state %u, %u s\n", (unsigned)count,
++                               state, duration);
++                }
++                if (phone_cb_)
++                    phone_cb_(st, phone_user_data_);
+             } else if (channel == 12 && msg_id >= 0x8000) {
+                 // Media playback status channel: 0x8001 = {state, source name e.g. "Apple Music", position} every
+                 // second, 0x8003 = track metadata + album art. Informational only. Before v1.6.6 the generic AV
+diff --git a/milestone-7/src/aa_session.hpp b/milestone-7/src/aa_session.hpp
+index 5c7064e..a29ab19 100644
+--- a/milestone-7/src/aa_session.hpp
++++ b/milestone-7/src/aa_session.hpp
+@@ -7,6 +7,7 @@
+ #include <stddef.h>
+ #include <vector>
+ #include <map>
++#include <string>
+ #include <pthread.h>
+ #include "aa_cryptor.hpp"
+ #include "audio/audio_acks.hpp"
+@@ -34,6 +35,22 @@ typedef void (*NavStatusCallback)(uint16_t msg_id, const uint8_t* body, size_t l
+ // Media playback status channel (ch 12): 0x8001 = playback state / source / position (every second), 0x8003 = track
+ // metadata with album art. Same rules as NavStatusCallback.
+ typedef void (*MediaStatusCallback)(uint16_t msg_id, const uint8_t* body, size_t len, void* user_data);
++// Phone status channel (service 13, message 0x8001 PhoneStatus): one entry per call the phone reports. The state enum
++// differs between phone versions (1 in call / 2 on hold / 3 hanging up / 4 incoming on the GAL reference; idle 0 /
++// incoming 1 / outgoing 2 / active 3 / hold 4 on newer phones): it is passed through as it came, with no interpretation.
++// Session thread: copy what you need and return, never block.
++struct PhoneStatusCall {
++    uint32_t state;
++    uint32_t duration_seconds;
++    std::string number;   // caller_number (field 3)
++    std::string caller;   // caller_id / display name (field 4)
++};
++struct PhoneStatusInfo {
++    std::vector<PhoneStatusCall> calls;   // empty = no call (PhoneStatus arrived, the phone reports none)
++    uint32_t signal_strength;
++    bool has_signal;
++};
++typedef void (*PhoneStatusCallback)(const PhoneStatusInfo& status, void* user_data);
+ 
+ class AASession {
+ public:
+@@ -57,6 +74,7 @@ public:
+     // frame rate limit (NBT_AA_VIDEO_FPS). Set before start(). postVideoConsumed is thread-safe.
+     void setVideoAckGate(bool on);
+     void postVideoConsumed(unsigned frames, bool wake = true);   // wake = false when called on the session thread
++    void setPhoneStatusCallback(PhoneStatusCallback cb, void* user_data = NULL);
+     bool isActive() const { return isRunning(); }   // true from start() until the session ended or stop()
+     // Touch forwarding (default on, NBT_TOUCH_FWD=0 disables): thread-safe, called from the touch thread.
+     // Events are queued and sent by the session thread.
+@@ -136,6 +154,8 @@ private:
+     void* mic_user_data_;
+     NavStatusCallback nav_cb_;
+     void* nav_user_data_;
++    PhoneStatusCallback phone_cb_;
++    void* phone_user_data_;
+     bool mic_open_;                                // guarded by touch_mutex_
+     std::vector<std::vector<uint8_t> > mic_queue_; // guarded by touch_mutex_
+     uint32_t mic_sent_;                            // session thread
+diff --git a/milestone-7/src/sdr_builder.cpp b/milestone-7/src/sdr_builder.cpp
+index 5f26301..ba44708 100644
+--- a/milestone-7/src/sdr_builder.cpp
++++ b/milestone-7/src/sdr_builder.cpp
+@@ -209,11 +209,44 @@ int addSystemAudioSink(std::vector<uint8_t>& sdr) {
+     return 1;
+ }
+ 
++// REQ-091 A3: the phone status service (GAL service type 13) carries the phone's calls (caller, number, state, duration)
++// over its own channel. The canned DHU manifest has no such service, so the phone never sent its status; the call display
++// in the cluster needs it. Service = { id = 1, phone_status_service = 10 (an empty message) }.
++int addPhoneStatusChannel(std::vector<uint8_t>& sdr) {
++    int f = nbt::envFlag("NBT_PHONE_STATUS");
++    if (f == 0) return 0;
++    const unsigned kPhoneStatus = 13;
++    // Already there? (top-level Service with id 13)
++    {
++        const uint8_t* p = sdr.empty() ? NULL : &sdr[0];
++        size_t n = sdr.size(), pos = 0;
++        while (p && pos < n) {
++            uint64_t key, l;
++            if (!getVarint(p, n, pos, key)) break;
++            int wt = (int)(key & 7);
++            if (wt == 0) { uint64_t x; if (!getVarint(p, n, pos, x)) break; continue; }
++            if (wt == 5) { pos += 4; continue; }
++            if (wt == 1) { pos += 8; continue; }
++            if (wt != 2 || !getVarint(p, n, pos, l) || pos + l > n) break;
++            size_t q = pos, end = pos + (size_t)l;
++            pos = end;
++            uint64_t k2, cid;
++            if ((key >> 3) == 1 && getVarint(p, end, q, k2) && k2 == ((1u << 3) | 0) && getVarint(p, end, q, cid) &&
++                cid == (uint64_t)kPhoneStatus) return 0;
++        }
++    }
++    std::vector<uint8_t> svc;
++    putVarint(svc, (1u << 3) | 0); putVarint(svc, kPhoneStatus);   // id
++    putVarint(svc, (10u << 3) | 2); putVarint(svc, 0);             // phone_status_service, empty
++    putLen(sdr, 1, &svc[0], svc.size());
++    printf("[SDR] added channel %u: PHONE_STATUS (caller, state, duration; NBT_PHONE_STATUS=0 leaves it out)\n", kPhoneStatus);
++    return 1;
++}
++
+ namespace {
+ 
+ // Skips one field's value at p[pos] (wire type wt). Returns false on a parse error.
+-bool skipValue(const uint8_t* p, size_t n, size_t& pos, int wt) {
+-    if (wt == 0) { uint64_t x; return getVarint(p, n, pos, x); }
++bool skipValue(const uint8_t* p, size_t n, size_t& pos, int wt) {    if (wt == 0) { uint64_t x; return getVarint(p, n, pos, x); }
+     if (wt == 2) { uint64_t l; if (!getVarint(p, n, pos, l) || pos + l > n) return false; pos += (size_t)l; return true; }
+     if (wt == 5) { pos += 4; return pos <= n; }
+     if (wt == 1) { pos += 8; return pos <= n; }
+diff --git a/milestone-7/src/sdr_builder.hpp b/milestone-7/src/sdr_builder.hpp
+index aa38e95..9f98f11 100644
+--- a/milestone-7/src/sdr_builder.hpp
++++ b/milestone-7/src/sdr_builder.hpp
+@@ -58,6 +58,12 @@ int retypeGuidanceSink(std::vector<uint8_t>& sdr);
+ // Returns 1 if added. Does nothing if channel 16 already exists.
+ int addSystemAudioSink(std::vector<uint8_t>& sdr);
+ 
++// Phone status (REQ-091 A3): appends ChannelDescriptor{ id = 13, phone_status_service (Service field 10) = empty } when
++// the SDR has no service 13 yet, so the phone opens its phone status channel and reports its calls there. The phone's
++// own enum, format and whether it sends at all are car questions; NBT_PHONE_STATUS=0 (or call.off in the package)
++// keeps the old SDR. Returns 1 if added.
++int addPhoneStatusChannel(std::vector<uint8_t>& sdr);
++
+ // Keeps only the AudioConfigs with this sample rate in `channel`'s audio sink (ChannelDescriptor{ id } ->
+ // media_sink_service = 3 -> audio_configs = 3), rewriting the enclosing lengths. Does nothing when no offer has that
+ // rate, or when it is the only rate offered. Returns the number of offers removed.

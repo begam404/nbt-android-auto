@@ -9,3 +9,13 @@
 # media source with title information.
 C07 02 87
 C07 01 88
+# Call keys (REQ-091 A3): the steering wheel / radio panel call buttons can be given to Android Auto as key codes
+# 5 (CALL), 6 (ENDCALL) or 79 (HEADSETHOOK: answer and hang up with one button). The function and value are NOT known:
+# each button press appears in /fs/ram3/nbt-aa-native/knob.log as "[Wheel] 15/02 fkt=... op=...: ..." - one drive with
+# the call buttons pressed names them. Until then nothing here is mapped, so both buttons stay with BMW telephony
+# (which is where the call audio lives anyway; the cluster shows the call from Android Auto's phone status channel).
+# Format is the same as above:
+#   <function hex> <value hex> 79      answer / hang up
+#   <function hex> <value hex> 6       hang up
+#   <function hex> <value hex> 5       answer
+

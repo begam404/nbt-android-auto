@@ -89,7 +89,8 @@ void onKnob(const nbt::car::CcsEvent& ev, void*) {
 // logged ("[Wheel] 15/02 fkt=513 op=C: 01"), so one drive with the skip keys pressed shows which function they are (the
 // 2026-11-07 trace only has 401 = periodic and 513 = MODE key). The file mfl.map then turns them into Android Auto media
 // keys without a rebuild; one line per key:  <fkt hex> <first payload byte hex> <Android key code>
-//   e.g.  514 01 87     (87 = MEDIA_NEXT, 88 = MEDIA_PREVIOUS, 85 = MEDIA_PLAY_PAUSE)
+//   e.g.  514 01 87     (87 = MEDIA_NEXT, 88 = MEDIA_PREVIOUS, 85 = MEDIA_PLAY_PAUSE, 5 = CALL, 6 = ENDCALL,
+//                        79 = HEADSETHOOK - answer / hang up a call, REQ-091 A3)
 // A mapped key is sent as down + up when that value appears, also while the Android Auto page is not on screen (the
 // music goes on then). Nothing is sent to MOST, and iDrive still gets the key as well.
 //
@@ -131,7 +132,9 @@ void loadWheelMap() {
         m.cmp = (value[0] == '<' || value[0] == '>') ? value[0] : '=';
         m.value = (unsigned)strtoul(value + (m.cmp == '=' ? 0 : 1), NULL, 16);
         m.active = false;
-        if (m.key == 85 || m.key == 87 || m.key == 88 || m.key == 126 || m.key == 127) g_wheel_map[g_wheel_map_n++] = m;
+        if (m.key == 85 || m.key == 87 || m.key == 88 || m.key == 126 || m.key == 127 ||
+            m.key == 5 || m.key == 6 || m.key == 79)   // REQ-091 A3: CALL, ENDCALL, HEADSETHOOK
+            g_wheel_map[g_wheel_map_n++] = m;
     }
     fclose(f);
     printf("[Wheel] %d key mapping(s) from %s\n", g_wheel_map_n, kWheelMap);
