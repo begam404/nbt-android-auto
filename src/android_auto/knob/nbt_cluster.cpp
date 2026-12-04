@@ -16,8 +16,16 @@
 // 0x1A (the phone sends no distance for it, so 0x1B/0x1C stay empty).
 // The iDrive navigation has priority: a HUDTerminal result that matches none of our own recent commands means the NBT
 // draws a route itself; then nothing is sent until 20 s after its last activity.
+// Which car and which field is what is a runtime setting since REQ-091 (A4): see cluster_hud.hpp. The default profile is
+// the car-verified 6WB above (0x82/00, ISO-8859-15, 0x1A/0x1B/0x1C). "6wa-hud" addresses the windshield HUD (0x82/02)
+// with UTF-16 text, so Korean road names can be drawn; its instances and encoding are confirmed on the car with
+// --texttest. Settings: --profile, --enc, --fblock, --conf FILE (default cluster.conf in the runtime folder), and the
+// rollback is the default profile (or no settings file at all).
 // Reads /fs/ram3/nbt-aa-native/nav.state (written by the AA session from the phone's navigation status).
-// usage: nbt_cluster [--seconds N]      Needs LD_LIBRARY_PATH=/opt/sys/lib:/lib:/usr/lib (DSI library).
+// usage: nbt_cluster [--seconds N] [--profile 6wb|6wa-hud] [--enc iso|utf16|utf8] [--fblock 00|02] [--conf FILE]
+//                    [--texttest ENC INST TEXT]
+//        Needs LD_LIBRARY_PATH=/opt/sys/lib:/lib:/usr/lib (DSI library).
+#include "cluster_hud.hpp"
 #include "most/client.hpp"
 #include <ctype.h>
 #include <math.h>
@@ -41,7 +49,8 @@ const uint16_t kKombi = 0x0101;
 const uint8_t kFb = 0x82;
 const unsigned kIconA = 0x18, kIconB = 0x19;         // RoadIcon bitmap areas, 305 x 44 (the top line)
 const unsigned kLanes = 0x23, kLanesAlt = 0x24;     // flat strip at the bottom, 283 x 40: lane row
-const unsigned kArea = 0x17, kStreet = 0x1a, kDist = 0x1b, kUnit = 0x1c, kDraw = 0x1f, kOther = 0x20, kBar = 0x35;
+// text field instances are no longer fixed here: the profile carries them (cluster_hud.hpp; 0x1A/0x1B/0x1C on the 6WB)
+const unsigned kArea = 0x17, kDraw = 0x1f, kOther = 0x20, kBar = 0x35;
 const int kNear = 1000;                              // metres: the maneuver arrow only from here on
 const uint8_t kColour = 0x02;                        // white in the palette test
 const uint8_t kLaneGrey = 0x0e;                      // grey in the palette test (lanes not to take)
@@ -62,10 +71,15 @@ volatile unsigned g_bmwResults = 0;
 
 bool g_probe = false;                                // --bmp: log every HUDTerminal answer
 void put16(std::vector<uint8_t>& b, int v) { b.push_back((uint8_t)((v >> 8) & 0xff)); b.push_back((uint8_t)(v & 0xff)); }
-void send(uint16_t fkt, const std::vector<uint8_t>& data, uint32_t tx = 4) {
+// The profile (REQ-091 A4): everything a car decides lives here instead of in the code.
+cluster_hud::Profile g_profile = cluster_hud::defaultProfile();
+// blockInst < 0 = the profile's FBlock instance (0x00 cluster / 0x02 windshield HUD)
+void send(uint16_t fkt, const std::vector<uint8_t>& data, uint32_t tx = 4, int blockInst = -1) {
     nbt::most::Msg m;
     m.txType = tx; m.varTag = 1; m.varVal = 0;      // HUDTerminal: transmission type 4, TXControl 0 (as the NBT sets it)
-    m.dst = kKombi; m.src = 0; m.fblock = kFb; m.inst = 0; m.fkt = fkt; m.opType = 6; m.hdrTag = 0xFFFFu;
+    m.dst = kKombi; m.src = 0; m.fblock = kFb;
+    m.inst = (uint8_t)(blockInst < 0 ? g_profile.blockInst : blockInst);
+    m.fkt = fkt; m.opType = 6; m.hdrTag = 0xFFFFu;
     m.data = data;
     pthread_mutex_lock(&g_mx);
     Pending& p = g_pend[g_pendNext++ % 128];
@@ -127,26 +141,27 @@ void bar(int value) {
     b.push_back(0); b.push_back(0); b.push_back((uint8_t)(value >> 8)); b.push_back((uint8_t)value);   // i32 value
     b.push_back(2); send(0x227, b);
 }
-// UTF-8 -> ISO-8859-15 (Latin-1 range directly, the euro sign, everything else '?')
-std::string toIso(const std::string& s) {
-    std::string o;
-    for (size_t i = 0; i < s.size();) {
-        unsigned char c = (unsigned char)s[i];
-        if (c < 0x80) { o += (char)c; ++i; continue; }
-        unsigned cp = 0; size_t n = 0;
-        if ((c & 0xE0) == 0xC0) { cp = c & 0x1F; n = 2; } else if ((c & 0xF0) == 0xE0) { cp = c & 0x0F; n = 3; }
-        else if ((c & 0xF8) == 0xF0) { cp = c & 0x07; n = 4; } else { ++i; continue; }
-        if (i + n > s.size()) break;
-        for (size_t k = 1; k < n; ++k) cp = (cp << 6) | ((unsigned char)s[i + k] & 0x3F);
-        i += n;
-        if (cp >= 0xA0 && cp <= 0xFF) o += (char)cp; else if (cp == 0x20AC) o += (char)0xA4; else o += '?';
-    }
-    return o;
+// 0x210 TextareaSetText with the profile's encoding: 0x01 ISO-8859-15 (car-verified on the 6WB), 0x00 UTF-16,
+// 0x02 UTF-8. Before REQ-091 the encoding was the fixed byte 01 and every character outside Latin-1 became '?', which is
+// why Korean road names arrived as "?????". The packet itself is unchanged: [inst u16][encoding u8][text][terminator].
+void textField(int field, const std::string& utf8) {
+    const std::vector<unsigned char> b = cluster_hud::fieldTextParams(g_profile, field, utf8);
+    if (!b.empty())
+        send(0x210, std::vector<uint8_t>(b.begin(), b.end()));
 }
-void text(unsigned inst, const std::string& iso) {
-    std::vector<uint8_t> b; put16(b, inst); b.push_back(1);          // 01 = ISO-8859-15 (car-verified, umlauts ok)
-    for (size_t i = 0; i < iso.size(); ++i) b.push_back((uint8_t)iso[i]);
-    b.push_back(0); send(0x210, b);
+// the payload instance of a field (0 = the profile has none)
+unsigned fieldInst(int field) {
+    if (field == 0) return g_profile.streetInst;
+    if (field == 1) return g_profile.distInst;
+    if (field == 2) return g_profile.unitInst;
+    return 0;
+}
+void showTextFields(bool on) {
+    for (int f = 0; f < 3; ++f) {
+        const unsigned inst = fieldInst(f);
+        if (inst)
+            visible(inst, on);
+    }
 }
 
 // ---- arrow geometry: outline of a thick path with an arrow head (plane 0x1F, y grows downwards) ----------------------
@@ -339,20 +354,26 @@ bool aaRunning() {
 std::string unitText(int u) {
     switch (u) { case 1: return "m"; case 2: case 3: return "km"; case 4: case 5: return "mi"; case 6: return "ft"; case 7: return "yd"; default: return ""; }
 }
-std::string fitStreet(const std::string& isoIn) {  // the field shows about 15 characters and cuts on the left
-    std::string iso = isoIn;
-    const char* longForms[] = { "stra\xDF" "e", "Stra\xDF" "e", "strasse", "Strasse" };
-    for (int i = 0; i < 4; ++i) {                    // "...straße" -> "...str."
-        size_t p = iso.find(longForms[i]);
-        if (p != std::string::npos) iso.replace(p, strlen(longForms[i]), i % 2 ? "Str." : "str.");
+std::string fitStreet(const std::string& in) {      // the field shows about 15 characters and cuts on the left
+    std::string s = in;
+    if (g_profile.enc == cluster_hud::kIso885915) {  // German long forms: the Latin fields are narrow
+        static const char* longForms[] = { "stra\xC3\x9F" "e", "Stra\xC3\x9F" "e", "strasse", "Strasse" };
+        for (int i = 0; i < 4; ++i) {
+            const size_t p = s.find(longForms[i]);
+            if (p != std::string::npos) s.replace(p, strlen(longForms[i]), i % 2 ? "Str." : "str.");
+        }
     }
-    if (iso.size() <= 15) return iso;
-    if (iso.compare(0, 9, "Richtung ") == 0) iso.erase(0, 9);   // "Richtung Rhönstr." -> "Rhönstr."
-    if (iso.size() <= 15) return iso;
-    size_t cut = iso.rfind(' ', 15);                 // whole words only
-    if (cut == std::string::npos || cut < 6) cut = 14;
-    std::string r = iso.substr(0, cut);
+    const size_t max = g_profile.streetChars ? g_profile.streetChars : 15;
+    if (cluster_hud::charCount(s) <= max) return s;
+    if (s.size() >= 9 && s.compare(0, 9, "Richtung ") == 0) s.erase(0, 9);   // "Richtung Rhönstr." -> "Rhönstr."
+    if (cluster_hud::charCount(s) <= max) return s;
+    // whole words only, cut on a character boundary (a Korean name has no space: it is cut after max characters)
+    const std::string head = cluster_hud::cutChars(s, max);
+    size_t cut = head.rfind(' ');
+    if (cut == std::string::npos || cut < 6) cut = head.size();
+    std::string r = s.substr(0, cut);
     while (!r.empty() && (r[r.size() - 1] == ' ' || r[r.size() - 1] == '-')) r.erase(r.size() - 1);
+    if (r.empty()) r = head;                         // a single very long word: take the hard cut
     return r;
 }
 
@@ -687,12 +708,64 @@ void mapDemo(long seconds, unsigned a) {
     printf("[mapdemo] %d frames in %lld ms = %.2f frames/s\n", frames, dt, dt > 0 ? frames * 1000.0 / dt : 0.0);
     clearInst(a); visible(a, false); visible(kArea, false);
 }
+
+// ---- REQ-091 A4: runtime settings (which FBlock instance, which encoding, which field) ------------------------------
+// The default is the car-verified 6WB behaviour, so a removed settings file (or --conf /dev/null) is the rollback.
+// Boot copies $P/cluster.conf into the runtime folder when the package carries one (scripts/nbt-aa-boot.sh).
+bool readFile(const char* path, std::string& out) {
+    FILE* f = fopen(path, "r");
+    if (!f) return false;
+    char buf[512];
+    size_t n;
+    out.clear();
+    while ((n = fread(buf, 1, sizeof(buf), f)) > 0) out.append(buf, n);
+    fclose(f);
+    return true;
+}
+void loadSettings(const char* path, bool explicitPath) {
+    std::string text;
+    if (!readFile(path, text)) {
+        if (explicitPath) printf("[cluster] settings file '%s' not readable: default profile\n", path);
+        return;
+    }
+    std::string error;
+    const int applied = cluster_hud::parseSettings(text, g_profile, &error);
+    printf("[cluster] settings '%s': %d keys applied%s%s\n", path, applied, error.empty() ? "" : ", ",
+           error.c_str());
+}
+void printProfile(const char* why) {
+    printf("[cluster] profile %s (%s): FBlock 82/%02X, text %s, fields street %02X dist %02X unit %02X%s%s%s%s%s\n",
+           g_profile.name, why, (unsigned)g_profile.blockInst, cluster_hud::encodingName(g_profile.enc),
+           g_profile.streetInst, g_profile.distInst, g_profile.unitInst,
+           g_profile.distUnitCombined ? ", dist+unit" : "", g_profile.icons ? ", icons" : "",
+           g_profile.lanes ? ", lanes" : "", g_profile.bar ? ", bar" : "", g_profile.areaInst ? "" : ", no container");
+}
+// --texttest ENC INST TEXT: one text command for the car test that decides the encoding and the field instance of the
+// car in front of us (REQ-091: 0x82/00 or 0x82/02, UTF-16 0x00 or UTF-8 0x02). Draws nothing, waits, prints the answers.
+void textTest(const char* encName, unsigned inst, const std::string& text, int blockInst) {
+    cluster_hud::TextEncoding enc = cluster_hud::kIso885915;
+    if (!cluster_hud::parseEncoding(encName, &enc)) {
+        printf("[texttest] encoding '%s' not understood (utf16 | iso | utf8)\n", encName);
+        return;
+    }
+    g_probe = true;
+    printProfile("--texttest");
+    printf("[texttest] text 0x%02X as %s: '%s'\n", inst, cluster_hud::encodingName(enc), text.c_str());
+    visible(0x17, true);                                 // the guidance container, so the fields are on screen
+    const std::vector<unsigned char> b = cluster_hud::textParams(inst, enc, text);
+    send(0x210, std::vector<uint8_t>(b.begin(), b.end()), 4, blockInst);
+    for (int i = 0; i < 20 && !g_stop; ++i) usleep(100000);
+    printf("[texttest] done (%u bytes sent)\n", (unsigned)b.size());
+}
 }
 
 int main(int argc, char** argv) {
     long seconds = 0;
     bool demo = false, frames = false, doBench = false, doBench2 = false, doMapDemo = false; unsigned mapInst = 0x21;
     int bmpVariant = -1; unsigned bmpInst = 0x18; std::string bmpRoad = "A66";
+    const char* confPath = "cluster.conf"; bool confExplicit = false;
+    const char* argProfile = 0; const char* argEnc = 0; const char* argFblock = 0;
+    const char* textTestEnc = 0; unsigned textTestInst = 0x1A; std::string textTestText;
     for (int i = 1; i < argc; ++i) {
         if (!strcmp(argv[i], "--seconds") && i + 1 < argc) seconds = atol(argv[++i]);
         else if (!strcmp(argv[i], "--frames")) frames = true;   // test frames in the drawing areas 0x1D, 0x21, 0x23
@@ -704,14 +777,43 @@ int main(int argc, char** argv) {
         else if (!strcmp(argv[i], "--bmp") && i + 3 < argc) {   // --bmp VARIANT INST(hex) ROAD   e.g. --bmp 1 18 A66
             bmpVariant = atoi(argv[++i]); bmpInst = (unsigned)strtoul(argv[++i], 0, 16); bmpRoad = argv[++i];
         }
-        else { fprintf(stderr, "usage: %s [--seconds N] | --bmp VARIANT INST ROAD\n", argv[0]); return 2; }
+        // REQ-091 A4: which car, which FBlock instance, which text encoding, which field (see cluster_hud.hpp)
+        else if (!strcmp(argv[i], "--profile") && i + 1 < argc) argProfile = argv[++i];
+        else if (!strcmp(argv[i], "--enc") && i + 1 < argc) argEnc = argv[++i];
+        else if (!strcmp(argv[i], "--fblock") && i + 1 < argc) argFblock = argv[++i];
+        else if (!strcmp(argv[i], "--conf") && i + 1 < argc) { confPath = argv[++i]; confExplicit = true; }
+        else if (!strcmp(argv[i], "--texttest") && i + 3 < argc) {   // --texttest ENC INST(hex) TEXT
+            textTestEnc = argv[++i]; textTestInst = (unsigned)strtoul(argv[++i], 0, 16); textTestText = argv[++i];
+        }
+        else { fprintf(stderr, "usage: %s [--seconds N] | --bmp VARIANT INST ROAD | --texttest ENC INST TEXT\n"
+                               "          [--profile 6wb|6wa-hud] [--enc iso|utf16|utf8] [--fblock 00|02] [--conf FILE]\n",
+                               argv[0]); return 2; }
     }
     setvbuf(stdout, NULL, _IOLBF, 0);
+    // settings file first, command line last: a --profile on the command line overrides the file for this run
+    {
+        g_profile = cluster_hud::defaultProfile();
+        const char* env = getenv("NBT_AA_CLUSTER_CONF");
+        if (!confExplicit && env && env[0]) confPath = env;
+        loadSettings(confPath, confExplicit);
+        std::string error;
+        if (argProfile && !cluster_hud::applyProfileName(argProfile, g_profile, &error)) {
+            fprintf(stderr, "--profile: %s\n", error.c_str()); return 2;
+        }
+        if (argFblock && !cluster_hud::parseBlockInst(argFblock, &g_profile.blockInst)) {
+            fprintf(stderr, "--fblock: 00 | 02\n"); return 2;
+        }
+        if (argEnc && !cluster_hud::parseEncoding(argEnc, &g_profile.enc)) {
+            fprintf(stderr, "--enc: utf16 | iso | utf8\n"); return 2;
+        }
+    }
     signal(SIGTERM, onSignal); signal(SIGINT, onSignal); signal(SIGPIPE, SIG_IGN);
     if (!g_most.setTap(&onMsg, NULL) || !g_most.start("NBTPROJ_CLUSTER")) return 3;
     for (int w = 0; w < 50 && g_most.state() != nbt::most::kUp && !g_stop; ++w) usleep(100000);
     if (g_most.state() != nbt::most::kUp) { printf("[cluster] MOST link not up\n"); return 3; }
     printf("[cluster] v2 up, own device 0x%04X\n", g_most.deviceId());
+    printProfile("runtime");
+    if (textTestEnc) { textTest(textTestEnc, textTestInst, textTestText, -1); fflush(stdout); _exit(0); }
     if (doBench) { bench(); fflush(stdout); _exit(0); }
     if (doBench2) { bench2(); fflush(stdout); _exit(0); }
     if (doMapDemo) { mapDemo(seconds ? seconds : 40, mapInst); fflush(stdout); _exit(0); }
@@ -776,9 +878,11 @@ int main(int argc, char** argv) {
         if (want && !shown) {
             printf("[cluster] show (AA navigation active)\n");
             visible(kOther, false); clearInst(kDraw);
-            visible(kLanesAlt, false); clearInst(kLanes);
-            visible(kArea, true); visible(kDraw, true); visible(kLanes, true);
-            visible(kStreet, true); visible(kDist, true); visible(kUnit, true);
+            if (g_profile.lanes) { visible(kLanesAlt, false); clearInst(kLanes); }
+            if (g_profile.areaInst) visible(g_profile.areaInst, true);
+            visible(kDraw, true);
+            if (g_profile.lanes) visible(kLanes, true);
+            showTextFields(true);
             shown = true; drawn = -1000; lastBar = -1; barShown = false; drawnLanes = "\x01";
             shownStreet = shownDist = shownUnit = "\x01"; shownShield.clear();
         }
@@ -792,14 +896,14 @@ int main(int argc, char** argv) {
                 std::vector<Lane> lanes = parseLanes(n.lanes);
                 g_dy = 0;                                 // lanes have their own strip now
                 drawManeuver(big, n.hasAngle, n.angle, n.exits);
-                if (n.lanes != drawnLanes) {
+                if (g_profile.lanes && n.lanes != drawnLanes) {
                     if (!lanes.empty()) { printf("[cluster] lanes %s\n", n.lanes.c_str()); drawLanes(lanes); }
                     else clearInst(kLanes);
                 }
                 drawn = big; drawnAngle = ang; drawnLanes = n.lanes; drawnExits = n.exits;
             }
             // top line: street and distance of the current step (user 2026-11-08: the following step later)
-            std::string street = fitStreet(toIso(n.road));
+            std::string street = fitStreet(n.road);              // UTF-8 from the phone; the profile's encoding decides
             std::string dist = n.distText;
             // the cluster's big distance font has no comma (car 2026-11-10: "5,4" showed as "5 4"), the point works
             for (size_t i = 0; i < dist.size(); ++i) if (dist[i] == ',') dist[i] = '.';
@@ -810,7 +914,8 @@ int main(int argc, char** argv) {
             if (sh.empty()) sh = roadShield(n.road2);
             // speed limit: Android Auto sends none; only the demo has one so far (sign drawn into the same picture)
             char key[32]; snprintf(key, sizeof(key), "%s|%d", sh.c_str(), n.speedLimit);
-            if (key != shownShield) {
+            if (!g_profile.icons) { if (!shownShield.empty()) { visible(kIconA, false); visible(kIconB, false); shownShield.clear(); } }
+            else if (key != shownShield) {
                 if (!sh.empty() || n.speedLimit > 0) {
                     std::vector<uint8_t> rle = rle32(topLine(sh, n.speedLimit));
                     printf("[cluster] top-line picture %s (%u bytes)\n", key, (unsigned)rle.size());
@@ -819,12 +924,19 @@ int main(int argc, char** argv) {
                 } else { visible(kIconA, false); visible(kIconB, false); }
                 shownShield = key;
             }
-            if (!sh.empty()) street = fitStreet(toIso(withoutShield(n.road, sh)));
-            if (street != shownStreet) { text(kStreet, street); shownStreet = street; }
-            if (dist != shownDist) { text(kDist, dist); shownDist = dist; }
-            if (unit != shownUnit) { text(kUnit, unit); shownUnit = unit; }
-            // distance bar only from 1 km on (user 2026-11-10), empty at the maneuver
-            if (n.dist >= 0 && n.dist < kNear) {
+            if (!sh.empty()) street = fitStreet(withoutShield(n.road, sh));
+            if (street != shownStreet) { textField(0, street); shownStreet = street; }
+            if (g_profile.distUnitCombined) {
+                // windshield HUD: one field of about five characters ("4.6mi"), no separate unit field
+                std::string both = dist + unit;
+                if (cluster_hud::charCount(both) > 5) both = cluster_hud::cutChars(both, 5);
+                if (both != shownDist) { textField(1, both); shownDist = both; }
+            } else {
+                if (dist != shownDist) { textField(1, dist); shownDist = dist; }
+                if (unit != shownUnit) { textField(2, unit); shownUnit = unit; }
+            }
+            // distance bar only from 1 km on (user 2026-11-10), empty at the maneuver (not on the HUD)
+            if (g_profile.bar && n.dist >= 0 && n.dist < kNear) {
                 const int v = (int)(n.dist * 255 / kNear);
                 if (lastBar < 0 || abs(v - lastBar) >= 4) { bar(v); lastBar = v; }
                 if (!barShown) { visible(kBar, true); barShown = true; }
@@ -833,17 +945,22 @@ int main(int argc, char** argv) {
         if (!want && shown) {
             if (!bmw) {
                 printf("[cluster] hide\n");
-                clearInst(kDraw); text(kStreet, ""); text(kDist, ""); text(kUnit, "");
-                visible(kIconA, false); visible(kIconB, false); clearInst(kLanes); visible(kLanes, false);
-                visible(kBar, false); visible(kArea, false);
+                clearInst(kDraw); textField(0, ""); textField(1, ""); textField(2, "");
+                visible(kIconA, false); visible(kIconB, false);
+                if (g_profile.lanes) { clearInst(kLanes); visible(kLanes, false); }
+                if (g_profile.bar) visible(kBar, false);
+                if (g_profile.areaInst) visible(g_profile.areaInst, false);
             } else printf("[cluster] handing the cluster to the iDrive navigation\n");
             shown = false;
         }
         usleep(250000);
     }
     if (shown && !(nowMs() < g_bmwUntil)) {
-        clearInst(kDraw); text(kStreet, ""); text(kDist, ""); text(kUnit, ""); visible(kIconA, false); visible(kIconB, false);
-        clearInst(kLanes); visible(kLanes, false); visible(kBar, false); visible(kArea, false);
+        clearInst(kDraw); textField(0, ""); textField(1, ""); textField(2, "");
+        visible(kIconA, false); visible(kIconB, false);
+        if (g_profile.lanes) { clearInst(kLanes); visible(kLanes, false); }
+        if (g_profile.bar) visible(kBar, false);
+        if (g_profile.areaInst) visible(g_profile.areaInst, false);
         usleep(300000);
     }
     printf("[cluster] end\n");

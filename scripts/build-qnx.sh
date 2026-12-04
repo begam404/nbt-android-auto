@@ -63,7 +63,7 @@ echo "== nbt_knob, nbt_hwvideo, nbt_cluster (MOST/DSI)"
 cd $A/knob
 $CXX -Iref nbt_knob.cpp ref/dsi_client.cpp ref/most/client.cpp ref/car/ccs_input.cpp -o $OUT/nbt_knob
 $CXX -Iref nbt_hwvideo.cpp ref/dsi_client.cpp ref/most/client.cpp -o $OUT/nbt_hwvideo
-$CXX -Iref nbt_cluster.cpp ref/dsi_client.cpp ref/most/client.cpp -o $OUT/nbt_cluster -lm
+$CXX -Iref nbt_cluster.cpp cluster_hud.cpp ref/dsi_client.cpp ref/most/client.cpp -o $OUT/nbt_cluster -lm
 
 echo "== nbt_decoder (1280-wide picture: FFmpeg 2.8.22 H.264 decoder + the car's video interface; GPLv3, valinet)"
 cd $W

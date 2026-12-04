@@ -110,6 +110,10 @@ echo "native_service started pid=$!"
 if test -n "$BTINJECT"; then (sh $P/bt-inject.sh </dev/null >/dev/null 2>&1 &); echo 'bluetooth entry injection on'; fi
 if test -n "$IAP"; then (sh $P/iap.sh </dev/null >/dev/null 2>&1 &); echo 'ipod over bluetooth started'; fi
 
+# REQ-091 A4: cluster/HUD profile from the persistent package into RAM. Without cluster.conf nbt_cluster uses the
+# car-verified 6WB defaults (that is also the rollback).
+if test -e $P/cluster.conf; then cp $P/cluster.conf $R/cluster.conf; fi
+
 # Android Auto turn-by-turn in the instrument cluster (arrow, distance, street, road shield, lanes; nbt_cluster draws only
 # while the phone guides and yields to the iDrive navigation). Disable: touch $P/cluster-off
 if test -f $P/nbt_cluster -a ! -e $P/cluster-off; then
