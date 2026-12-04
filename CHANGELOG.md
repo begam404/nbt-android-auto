@@ -2,6 +2,21 @@
 
 Versions are named after the build date of the installer payload.
 
+## Unreleased (REQ-091 B6)
+
+Code complete, **not built for QNX here and not car-tested**. The mechanism is code; the message that means "the volume
+popup is up" has to be read off the car (docs/VOLUME-OSD.md). NBT system area: `[승인요청]` before a car sees it.
+Rollback: `volume-osd.off` in the package directory (or `NBT_AA_OSD=0`), no rebuild.
+
+- **The volume popup above the picture.** The picture is a WAL window at z = 1, the HMI layer at 256 (smaller is in
+  front), so the NBT's translucent volume popup was drawn behind the picture. `volume_osd.h` turns one small RAM file
+  (`/fs/ram3/nbt-aa-native/osd.state`, `visible=1` + `until_ms`) into a z decision with a flap guard;
+  `nbt_decoder` and `nbt_hwvideo` poll it every 50 ms and order their own window behind the HMI layer while the popup is
+  up, back in front afterwards - one WAL `setZOrder` per change, nothing hidden or recreated. `nbt_knob` watches the
+  messages named in `config/osd.map` and writes `osd.state`; **no rule ships**, because this car's message is not known
+  (the file says how one drive names it). Details: `docs/VOLUME-OSD.md`.
+- Host checks: `tests/host/b6_osd_test.cpp` (osd.state parsing, hold, flap guard, z, osd.map rules and matching).
+
 ## Unreleased (REQ-091 A5)
 
 Code complete, **not built for QNX here and not car-tested**. Touches the NBT system area only at its boundary: naming

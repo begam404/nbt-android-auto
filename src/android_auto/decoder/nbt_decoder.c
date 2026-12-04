@@ -79,8 +79,10 @@
 #include "libavcodec/avcodec.h"
 #include "libavcodec/vdpau.h"
 #include "libavutil/cpu.h"
+#include "../volume_osd.h"   /* REQ-091 B6: the volume popup above the picture */
 #include "libavutil/pixdesc.h"
 #include "nbt_hwdec.h"
+#include "../volume_osd.h"
 
 #define RT_DIR "/var/opt/hmi/data/rw/NbtAndroidAutoRT"
 #define HIDDEN_FILE "/fs/ram3/nbt-aa-hidden"
@@ -365,14 +367,72 @@ static int car_stream_with(int w, int h, uint32_t decoder, uint32_t surfaces, co
 
 static int car_stream(int w, int h) { return car_stream_with(w, h, 0, SURFACES, 0, 0, h); }
 
+/* ---- REQ-091 B6: the NBT's volume popup in front of the picture ---------------------------------------------------
+ * The picture's window is at z = 1, the HMI layer at z = 256 and a SMALLER z is in front, so the HMI's translucent
+ * volume popup is behind the picture. While osd.state says the popup is up (volume_osd.h), the window is ordered to
+ * VOLUME_OSD_BEHIND_Z instead - one WAL message, the window/stream is not touched - and back to 1 afterwards. */
+static volume_osd_state g_osd;
+static int g_osd_ordered = -1;               /* z the window was last ordered with (-1: not yet this show) */
+static long long g_osd_next_check;
+static const char* const kOsdState = "/fs/ram3/nbt-aa-native/osd.state";
+static const char* const kOsdOff = "/var/opt/hmi/data/rw/NbtAndroidAutoRT/volume-osd.off";
+
+static int osd_enabled(void)
+{
+    const char* e = getenv("NBT_AA_OSD");
+    if (e && e[0] == '0' && e[1] == 0)
+        return 0;
+    return access(kOsdOff, F_OK) != 0;
+}
+
+static int osd_decision_now(void)
+{
+    int visible = 0;
+    long long until = 0;
+    char buf[128];
+    const int fd = open(kOsdState, O_RDONLY);
+    if (fd >= 0) {
+        const ssize_t n = read(fd, buf, sizeof(buf));
+        close(fd);
+        if (n > 0)
+            volume_osd_parse(buf, (size_t)n, &visible, &until);
+    }
+    return volume_osd_decision(&g_osd, osd_enabled(), visible, until, now_ms());
+}
+
+static void window_order(int z)
+{
+    if (!g_car.wal || z == g_osd_ordered)
+        return;
+    const struct { uint32_t id; uint16_t a, b; } order = {(uint32_t)g_car.window, (uint16_t)z, 0};
+    g_car.order(g_car.wal, &order, 1);
+    g_osd_ordered = z;
+    say("window: z-order %d (%s)", z, z == VOLUME_OSD_FRONT_Z ? "picture in front" : "volume popup in front of the picture");
+}
+
+/* every 50 ms while the picture is shown */
+static void osd_tick(void)
+{
+    const long long now = now_ms();
+    if (now < g_osd_next_check)
+        return;
+    g_osd_next_check = now + 50;
+    if (!g_car.wal || g_win.shown != 1)
+        return;
+    window_order(volume_osd_z(osd_decision_now()));
+}
+
 static void window_set(int show)
 {
     if (!g_car.wal)
         return;
     if (show) {
-        const struct { uint32_t id; uint16_t a, b; } order = {(uint32_t)g_car.window, 0, 0};
         g_car.place(g_car.wal, g_car.window, 0, 0, (unsigned long)g_opt.width, (unsigned long)g_opt.height);
-        g_car.order(g_car.wal, &order, 1);
+        g_osd_ordered = -1;
+        window_order(volume_osd_z(osd_decision_now()));
+    } else {
+        g_osd_ordered = -1;
+        volume_osd_init(&g_osd);
     }
     g_car.visible(g_car.wal, g_car.window, show);
 }
@@ -587,6 +647,7 @@ static int session_running(long long now)
 static void window_policy(void)
 {
     const long long now = now_ms();
+    osd_tick();   /* REQ-091 B6: the volume popup's place in front of the picture */
     const int hidden = access(HIDDEN_FILE, F_OK) == 0;
     /* Reversing camera (REQ-091 A2): the page left (camera up) and came back. Remember when it came back, so the window
      * is kept for a short while instead of being hidden and shown again while the phone's key frame is on its way. */

@@ -54,6 +54,11 @@ if test -f tests/host/a5_autostart_test.cpp; then
   $CXX -std=c++98 -O1 -Wall -Wextra -Werror tests/host/a5_autostart_test.cpp -o "$OUT/a5"
   "$OUT/a5"
 fi
+# B6: the volume popup above the picture (osd.state, flap guard, osd.map rules)
+if test -f tests/host/b6_osd_test.cpp; then
+  $CXX -std=c++98 -O1 -Wall -Wextra -Werror tests/host/b6_osd_test.cpp -o "$OUT/b6"
+  "$OUT/b6"
+fi
 # A1: which sound source is live (audio_source.c is also compiled into the programs of the head unit)
 if test -f tests/host/a1_audio_test.cpp; then
   $CC -std=gnu89 -O2 -Wall -Wextra -Werror -c src/android_auto/audio_source.c -o "$OUT/audio_source.o"

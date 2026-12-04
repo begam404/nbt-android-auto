@@ -24,6 +24,7 @@
 #include "most/client.hpp"
 #include "car/ccs_config.hpp"
 #include "car/ccs_input.hpp"
+#include "../volume_osd.h"
 #include <dlfcn.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -101,6 +102,7 @@ void onKnob(const nbt::car::CcsEvent& ev, void*) {
 // the stock player is told to stop again. The file is read again whenever it has changed.
 const char* const kWheelMap = "/var/opt/hmi/data/rw/NbtAndroidAutoRT/mfl.map";
 const char* const kMediaState = "/fs/ram3/nbt-aa-native/media.state";
+void osdCheck(const nbt::most::View& m);   // REQ-091 B6, defined with the volume popup rules below
 struct WheelMap { unsigned fkt, value, key; char cmp; bool active; };
 WheelMap g_wheel_map[16];
 int g_wheel_map_n = 0;
@@ -151,6 +153,7 @@ bool aaPlaying() {
 }
 
 void onWheel(const nbt::most::View& m, void*) {
+    osdCheck(m);   // REQ-091 B6: osd.map rules on 0x15 arrive on this route
     WheelSeen* s = 0;
     for (int i = 0; i < g_wheel_seen_n && !s; ++i)
         if (g_wheel_seen[i].fkt == m.fkt) s = &g_wheel_seen[i];
@@ -197,10 +200,74 @@ void onWheel(const nbt::most::View& m, void*) {
     }
 }
 
+// ---- REQ-091 B6: the volume popup in front of the picture ---------------------------------------------------------
+// The popup's window/sprite is the HMI's; whether it is up is visible in the panel messages. config/osd.map names them
+// for this car ("<fblock hex> <function hex> <value hex> [hold_ms]", see src/android_auto/volume_osd.h); a matching
+// message writes /fs/ram3/nbt-aa-native/osd.state, which nbt_decoder and nbt_hwvideo read every 50 ms to put the picture
+// behind the popup for that while. Nothing is sent to MOST here.
+const char* const kOsdMap = "/var/opt/hmi/data/rw/NbtAndroidAutoRT/osd.map";
+const char* const kOsdState = "/fs/ram3/nbt-aa-native/osd.state";
+struct OsdRule { unsigned fblock, fkt, value; char cmp; int hold_ms; };
+OsdRule g_osd_map[8];
+int g_osd_n = 0;
+time_t g_osd_map_time = 0;
+long long nowMs() { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return (long long)t.tv_sec * 1000 + t.tv_nsec / 1000000; }
+
+void loadOsdMap() {
+    struct stat st;
+    if (stat(kOsdMap, &st)) {
+        if (g_osd_n) printf("[Osd] %s is gone: no volume popup rules\n", kOsdMap);
+        g_osd_n = 0;
+        g_osd_map_time = 0;
+        return;
+    }
+    if (st.st_mtime == g_osd_map_time) return;
+    g_osd_map_time = st.st_mtime;
+    g_osd_n = 0;
+    FILE* f = fopen(kOsdMap, "r");
+    char line[100];
+    if (!f) return;
+    while (g_osd_n < 8 && fgets(line, sizeof(line), f)) {
+        OsdRule r;
+        if (!volume_osd_parse_rule(line, &r.fblock, &r.fkt, &r.cmp, &r.value, &r.hold_ms)) continue;
+        g_osd_map[g_osd_n++] = r;
+    }
+    fclose(f);
+    printf("[Osd] %d volume popup rule(s) from %s\n", g_osd_n, kOsdMap);
+}
+
+void osdWrite(int hold_ms) {
+    const long long until = nowMs() + (hold_ms > 0 ? hold_ms : VOLUME_OSD_HOLD_MS);
+    char buf[96];
+    const int n = snprintf(buf, sizeof(buf), "visible=1\nuntil_ms=%lld\n", until);
+    if (n <= 0) return;
+    const std::string tmp = std::string(kOsdState) + ".tmp";
+    int fd = open(tmp.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    if (fd < 0) return;
+    const bool ok = write(fd, buf, (size_t)n) == n;
+    close(fd);
+    if (ok) rename(tmp.c_str(), kOsdState);
+}
+
+void osdCheck(const nbt::most::View& m) {
+    if (!m.len) return;
+    loadOsdMap();
+    for (int i = 0; i < g_osd_n; ++i) {
+        const OsdRule& r = g_osd_map[i];
+        if (r.fblock != m.fblock || r.fkt != m.fkt) continue;
+        if (!volume_osd_rule_matches(r.cmp, r.value, m.data[0])) continue;
+        printf("[Osd] %02X/%02X fkt=%03X value %02X: volume popup up for %d ms\n", m.fblock, m.inst, m.fkt, m.data[0],
+               r.hold_ms);
+        osdWrite(r.hold_ms);
+        return;
+    }
+}
+
+void onOsd(const nbt::most::View& m, void*) { osdCheck(m); }
+
 // --trace: observe-only log of EVERY MOST message this client receives (header + first 48 payload bytes), to learn what the
 // HMI sends to VideoApp's VideoConnectionMaster / VideoSink when a stock video page opens. Nothing is ever sent.
-unsigned g_traced = 0;
-int g_filter[8], g_filter_n = 0;          // --filter D7,D8: only these FBlocks (plus everything to/from our device)
+unsigned g_traced = 0;int g_filter[8], g_filter_n = 0;          // --filter D7,D8: only these FBlocks (plus everything to/from our device)
 unsigned g_mydev = 0;
 void onTap(const nbt::most::View& m, nbt::most::MsgClass, void*) {
     char line[360]; int n;
@@ -295,6 +362,16 @@ int main(int argc, char** argv) {
     loadWheelMap();
     if (!most.addRoute(0x15, nbt::most::kAny, nbt::most::kAny, nbt::most::kAny, &onWheel, NULL))
         printf("[Wheel] no room on the MOST client: steering wheel keys are not observed\n");
+    // REQ-091 B6: one route per FBlock named in osd.map (0x15 is already routed to onWheel, which calls osdCheck)
+    loadOsdMap();
+    for (int i = 0; i < g_osd_n; ++i) {
+        if (g_osd_map[i].fblock == 0x15) continue;
+        bool known = false;
+        for (int k = 0; k < i && !known; ++k) known = g_osd_map[k].fblock == g_osd_map[i].fblock;
+        if (known) continue;
+        if (!most.addRoute((uint8_t)g_osd_map[i].fblock, nbt::most::kAny, nbt::most::kAny, nbt::most::kAny, &onOsd, NULL))
+            printf("[Osd] no room on the MOST client for FBlock %02X: the volume popup is not watched\n", g_osd_map[i].fblock);
+    }
     if (trace && !most.setTap(&onTap, NULL)) return 3;
     if (!most.start("NBTPROJ_KNOB")) return 3;
     printf("nbt_knob: observing the iDrive controller, forwarding to %s%s\n", g_fifo, seconds ? "" : " until SIGTERM");
