@@ -50,3 +50,19 @@ if test -f tests/host/a1_audio_test.cpp; then
   $CXX -std=c++98 -O1 -Wall -Wextra -Werror tests/host/a1_audio_test.cpp "$OUT/audio_source.o" -o "$OUT/a1"
   "$OUT/a1"
 fi
+# B8: the entry name follows the phone kind, and the page package (XML ids, references, text zips incl. Korean)
+if test -f tests/host/b8_label_test.cpp; then
+  $CXX -std=c++98 -O1 -Wall -Wextra -Werror tests/host/b8_label_test.cpp -o "$OUT/b8"
+  "$OUT/b8"
+fi
+if test -f tests/host/check_hmi_resources.py; then
+  python3 tests/host/check_hmi_resources.py
+fi
+# the service writes the phone kind into nbt-aa-state (compiled as the QNX C compiler builds it: C, GNU extensions)
+if test -f tests/host/b8_label_test.cpp; then
+  $CC -std=gnu89 -O2 -Wall -Wextra -Werror -c src/android_auto/nbt_native_service.c -o "$OUT/native_service.o"
+fi
+# the HMI plugin file (the car's HMI libraries are not needed to compile it, only to link it)
+if test -f tests/host/check_plugin.sh; then
+  CXX="$CXX" sh tests/host/check_plugin.sh
+fi

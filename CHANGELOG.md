@@ -2,6 +2,22 @@
 
 Versions are named after the build date of the installer payload.
 
+## Unreleased (REQ-091 B8)
+
+Code complete, **not car-tested**. Rollback: `entry-label.off` in the package directory keeps the old entry name; the
+Korean text file can be dropped from the zip's language list without a code change.
+
+- **The Multimedia entry says what is plugged in.** `native_service` now writes the kind of the phone it saw into
+  `/fs/ram3/nbt-aa-state` (`kind=android|carplay|none`), and the HMI plugin renames the entry and the page title from
+  "Android Auto / CarPlay" to **Android Auto** or **Apple CarPlay** (`updateModel(3, …)`, text ids 15/16). The name
+  follows the last phone of this start of the head unit and appears from the next time the Multimedia list is drawn.
+- **Korean page texts.** The text package now carries `ko` (all ids 2..14, 19..30 translated; brand names stay Latin)
+  next to the ten original languages; every language must carry the same ids, or the generator refuses to build.
+  Whether the HMI font draws Hangul is a car question. Details: `docs/HMI-PAGE.md`.
+- Host checks: `tests/host/run.sh` adds `b8_label_test.cpp` (kind parsing, label choice, rollback) and
+  `check_hmi_resources.py` (XML id uniqueness and references, per-language text ids, Korean content), and compiles the
+  plugin file against a QNX `spawn.h` stub (`tests/host/check_plugin.sh`).
+
 ## Unreleased (REQ-091 A1)
 
 Only code, not tested in a car (REQ-091 A1). Rollback: `audio-conflict.off` in the package directory (or in the
