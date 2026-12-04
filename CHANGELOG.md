@@ -18,6 +18,26 @@ Rollback: `autostart.off` in the package directory, and `autostart.delay` (secon
 - Host checks: `tests/host/a5_autostart_test.cpp` (request, boot hold, cap, delay parsing and clamps) and syntax
   checks of `native_service` and the plugin.
 
+## Unreleased (REQ-091 A3)
+
+Code complete, **not built for QNX here and not car-tested**. Touches the NBT system area: keeping Android Auto in
+front of the HMI's own telephone page needs approval before it is applied to a car (see `docs/AA-CALL.md`).
+Rollback: `call.off`, `call-hud.off`, `call-hold.off` in the package directory, no rebuild.
+
+- **The cluster shows the call.** Android Auto carries call metadata on its phone status service (service 13, message
+  `0x8001 PhoneStatus`) — caller, number, state, duration; the call **audio** stays on Bluetooth HFP as before. NBT-AAD
+  (`41975f2`) had neither the service in its SDR nor a handler, so the phone never sent anything:
+  `patches/0004-nbt-aad-telephony-phone-status.patch` adds both (`sdr_builder.cpp`: `addPhoneStatusChannel()`;
+  `aa_session.cpp`: `setPhoneStatusCallback()`, the message parsed, the state enum passed through unread because phone
+  versions number it differently). `aa_video_capture.cpp` writes `/fs/ram3/nbt-aa-native/phone.state`.
+  `nbt_cluster` shows the caller in the street field and the duration in the distance field while a call runs, steps
+  aside for the iDrive navigation as before, and is switched off with `call-hud.off`. The page (`CallGuard` in
+  `aa_entry_plugin.cpp`) puts iDrive back on a hold state when the telephone page took the focus — at most 8 times per
+  call. Suppressing the HMI's telephone page itself is the `[승인요청]` part. `mfl.map` now also accepts the call keys
+  (5, 6, 79) but no mapping is shipped, because this car's call-button function is not known. Details: `docs/AA-CALL.md`.
+- Host checks: `tests/host/a3_call_test.cpp` (phone.state round trip, display name, duration, character-safe cut,
+  rollback) and the capture syntax check against a stub that now carries the phone status types.
+
 ## Unreleased (REQ-091 B9)
 
 Code complete, **not built for QNX here and not car-tested** (`oneplus_native` changes: a QNX build is needed).

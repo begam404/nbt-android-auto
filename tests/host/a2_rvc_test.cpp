@@ -1,6 +1,6 @@
 // Host tests for REQ-091 A2: rvc_return, the key-frame ask after the reversing camera (video focus NATIVE -> PROJECTED,
 // at most maxAsks per return, never ending the session).  sh tests/host/run.sh   (g++ / clang++ / zig c++, no QNX)
-// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+// SPDX-License-Identifier: GPL-3.0-only
 #include "../../src/android_auto/rvc_return.hpp"
 
 #include <stdio.h>

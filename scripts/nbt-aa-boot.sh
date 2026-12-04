@@ -144,6 +144,21 @@ else
   export NBT_PTT_ASSISTANT
   echo 'voice button: long press starts the Assistant'
 fi
+# Call (REQ-091 A3): the phone's call reaches the car over Android Auto's phone status channel (patches/0004), and the
+# cluster shows the caller and the duration in its text fields. The call AUDIO stays on Bluetooth HFP as before.
+#   touch $P/call.off      no phone status channel and no phone.state: the phone's status is not asked for at all
+#   touch $P/call-hud.off  the cluster keeps its navigation display during calls (the page still re-holds)
+if test -e $P/call.off; then
+  NBT_AA_PHONE=0
+  export NBT_AA_PHONE
+  echo 'call status: off (call.off)'
+else
+  echo 'call status: phone status channel on (cluster shows caller and duration)'
+fi
+if test -e $P/call-hud.off; then
+  NBT_AA_CALL_HUD=0
+  export NBT_AA_CALL_HUD
+fi
 cd $R
 NBT_VID_DPI=$DPI NBT_VID_INSETS=0,180,0,0 LD_LIBRARY_PATH=/opt/mm/lib:/opt/mm/lib/cinemo:/lib:/usr/lib ./native_service </dev/null >/dev/null 2>&1 &
 echo "native_service started pid=$!"

@@ -70,6 +70,12 @@ const char* const kLeave="/fs/ram3/nbt-aa-leave";
 const char* const kAutostartMode="/fs/ram3/nbt-aa-native/autostart.mode";
 const char* const kAutostartDelay="/fs/ram3/nbt-aa-native/autostart.delay";
 const char* const kAutostartOff="/var/opt/hmi/data/rw/NbtAndroidAutoRT/autostart.off";
+// REQ-091 A3: the phone's call as the AA session reports it (phone status channel, phone.state). While a call runs the
+// page keeps trying to stay in front of the HMI's own telephone screen, which the TCB's HFP state opens there. That the
+// telephone screen can be suppressed at all is the head-unit side of A3 ([승인요청], docs/AA-CALL.md); this is the part
+// the page can do. Off: call-hold.off in the package directory.
+const char* const kPhoneState="/fs/ram3/nbt-aa-native/phone.state";
+const char* const kCallHoldOff="/var/opt/hmi/data/rw/NbtAndroidAutoRT/call-hold.off";
 const unsigned kEntryState=10, kHoldState=13, kEvHold=52, kFocus=1, kVisible=11, kStatusModel=4;
 // entry name (REQ-091 B8): text model 3 is the title of the app and of every page; native_service writes the kind of
 // the phone it saw into nbt-aa-state and the label becomes "Android Auto" or "Apple CarPlay". Off: entry-label.off.
@@ -223,6 +229,16 @@ public:
     BootHold():e(0),attempt(0),pending(false) {}
     void run();
 };
+// REQ-091 A3: while the phone reports a call (phone.state call=1, written by the AA session), the HMI's telephone page may
+// take the focus away from the hold state. This runnable puts iDrive back on a hold state - at most 8 times per call and
+// never more often than every 2 s, so the focus-event pool and the loop guard of the page are not burned. When the call
+// ends the count starts over. The event pool stays the same; nothing is sent to the telephone page itself.
+class CallGuard : public bmw::Runnable {
+public:
+    Entry* e; bool pending; unsigned tries; bool wasCall;
+    CallGuard():e(0),pending(false),tries(0),wasCall(false) {}
+    void run();
+};
 // --- hold states (car 2026-11-07, second design) ---------------------------------------------------------------------
 // Problem: every tilt LEFT acted as BACK and every tilt RIGHT opened the split screen; each was undone with a focus event
 // (triggerEvent 52). After a few dozen of them the HMI stopped honouring the event (picture gone until a reboot).
@@ -277,6 +293,7 @@ public:
     Verifier verifier;
     Quick quick;
     BootHold bootHold;
+    CallGuard callGuard;
     unsigned evIdx, evUses;   // the pool event in use and how often it was sent (kept for the whole HMI run)
     long long entrySinceMs;   // when the entry page last got the focus
     // Car 2026-11-11: BACK / tilt left in Android Auto shows the entry page for a moment before iDrive is put back on a
@@ -288,7 +305,7 @@ public:
     HoldSlot slots[kHoldCount];
     Entry():app(0),stopping(false),polling(false),entryFocused(false),running(false),everUserFocused(false),focusMask(0),visibleMask(0),
             shownText(0),shownDpi(0),shownLabel(entry_label::kTextBoth),shownMode(0),window(0),holds(0),ignoredHolds(0),lastSideHold(0),lastAutoHold(0),lastSideHoldMs(-100000),lastHoldMs(-100000),lastFocusMs(0),evIdx(kEvPoolCount-1),evUses(kEvPoolUses),entrySinceMs(0) {
-        checker.e=this; verifier.e=this; quick.e=this; bootHold.e=this;
+        checker.e=this; verifier.e=this; quick.e=this; bootHold.e=this; callGuard.e=this;
         for(unsigned i=0;i<kHoldCount;++i){slots[i].e=this;slots[i].idx=i;}
     }
     bool holdFocused() const { return focusMask!=0; }
@@ -334,6 +351,8 @@ public:
         if(mode!=shownMode){bmw::TextID a(mode==1?kTxtDecoderHw:kTxtDecoderSw);app->updateModel(kModelDecoder,a);shownMode=mode;}
         long t=now_s();
         if(running&&entryFocused&&!holdFocused()&&t-lastAutoHold>=3){lastAutoHold=t;hold("hold (entry page, retry)");}
+        // REQ-091 A3: while a call runs, the HMI's telephone page may take the focus; get back in front of it
+        if(running&&!callGuard.pending&&!stopping&&access(kCallHoldOff,F_OK)!=0){callGuard.pending=true;app->post(&callGuard,2000);}
         app->post(this,500);
     }
     void startPolling(unsigned delay) { if(!polling&&!stopping){polling=true;app->post(this,delay);} }
@@ -472,6 +491,16 @@ bool phonePresent() {
     buf[n]=0;
     return strstr(buf,"phone=1")!=0;
 }
+// REQ-091 A3: phone.state from the AA session (call=1 while the phone reports a call)
+bool phoneCall() {
+    char buf[256];
+    int fd=open(kPhoneState,O_RDONLY);
+    if(fd<0)return false;
+    ssize_t n=read(fd,buf,sizeof(buf)-1); close(fd);
+    if(n<=0)return false;
+    buf[n]=0;
+    return strstr(buf,"\ncall=1\n")!=0 || (n>5 && !strncmp(buf,"call=1",6));
+}
 // autostart.delay (seconds), default 30 - car-tuned without a rebuild
 int autostartDelay() {
     char buf[16];
@@ -502,6 +531,22 @@ void BootHold::run() {
         pending=true;
         e->app->post(this,autostart_retry_seconds()*1000);
     }
+}
+void CallGuard::run() {
+    pending=false;
+    if(!e||e->stopping||!e->app)return;
+    bool running;
+    readStatus(&running);
+    const bool call=running&&phoneCall();
+    if(!call){ if(wasCall)plog("call ended"); wasCall=false; tries=0; return; }
+    wasCall=true;
+    if(e->holdFocused()){e->app->post(this,2000);return;}         // already in front: keep watching
+    if(tries>=8){plog("call: give up bringing the page back",(int)tries);return;}
+    ++tries;
+    plog("call: hold (telephone page took the focus)",(int)tries);
+    e->lastHoldMs=-100000;                                        // the call is the reason, not a focus burst
+    e->hold("call: keep Android Auto in front");
+    if(!pending&&!e->stopping&&e->app){pending=true;e->app->post(this,2000);}
 }
 // --- "NBT neu starten" (taken from valinet's fork, https://github.com/valinet/nbt-android-auto, PolyForm NC) ----------
 // Page 33 asks, its only button leads to the inert page 34. When page 34 gets the focus, nbt_reset from the package
@@ -620,6 +665,7 @@ bmw::IPluginApp* create(bmw::IDispatcher& d,const char* name,const bmw::Bundle& 
     bmw::PluginApp* app=new bmw::PluginApp(d,bmw::BasicString<char>(name),p,c);
     entry.app=app;entry.stopping=false;entry.polling=false;entry.checker.e=&entry;entry.checker.pending=false;entry.verifier.e=&entry;entry.verifier.pending=false;entry.quick.e=&entry;entry.quick.pending=false;
     entry.bootHold.e=&entry;entry.bootHold.attempt=0;entry.bootHold.pending=false;entry.everUserFocused=false;
+    entry.callGuard.e=&entry;entry.callGuard.pending=false;entry.callGuard.tries=0;entry.callGuard.wasCall=false;
     entry.focusMask=entry.visibleMask=0;
     bmw::ActionDelegate onEntry={&entry,&Entry::entryFocus};
     app->addHandler(kEntryState,kFocus,onEntry);
@@ -661,6 +707,7 @@ void destroy(bmw::IPluginApp* p) {
     entry.stopping=true;
     touch(kHidden);
     entry.checker.e=0;entry.verifier.e=0;entry.quick.e=0;entry.back.app=0;g_sysApp=0;entry.bootHold.e=0;entry.bootHold.pending=false;
+    entry.checker.e=0;entry.verifier.e=0;entry.quick.e=0;entry.back.app=0;g_sysApp=0;entry.callGuard.e=0;entry.callGuard.pending=false;
     delete reinterpret_cast<bmw::PluginApp*>(p);   // native handler drops the queued runnable (entry is static)
     entry.app=0;
     created=false;
