@@ -44,6 +44,11 @@ if test -f tests/host/a2_rvc_test.cpp; then
   $CXX -std=c++98 -O1 -Wall -Wextra -Werror tests/host/a2_rvc_test.cpp -o "$OUT/a2"
   "$OUT/a2"
 fi
+# A3: the phone's call as the cluster shows it (phone.state, display name, duration, cut)
+if test -f tests/host/a3_call_test.cpp; then
+  $CXX -std=c++98 -O1 -Wall -Wextra -Werror tests/host/a3_call_test.cpp -o "$OUT/a3"
+  "$OUT/a3"
+fi
 # A1: which sound source is live (audio_source.c is also compiled into the programs of the head unit)
 if test -f tests/host/a1_audio_test.cpp; then
   $CC -std=gnu89 -O2 -Wall -Wextra -Werror -c src/android_auto/audio_source.c -o "$OUT/audio_source.o"
