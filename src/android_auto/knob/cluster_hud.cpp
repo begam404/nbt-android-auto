@@ -1,5 +1,5 @@
 // cluster_hud - text encoding, FBlock instance and vehicle profile for nbt_cluster (REQ-091 A4).
-// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+// SPDX-License-Identifier: GPL-3.0-only
 #include "cluster_hud.hpp"
 
 #include <stdio.h>
