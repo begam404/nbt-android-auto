@@ -2,6 +2,19 @@
 
 Versions are named after the build date of the installer payload.
 
+## Unreleased (REQ-091 B10)
+
+Code complete, **not car-tested**. Rollback: `dpi-button.off` in the package directory; deleting `vid.dpi` and
+`mode.dpi` returns to the built-in defaults. No rebuild.
+
+- **A DPI button on the page.** Until now the phone's dpi could only be changed by writing `/var/opt/hmi/data/rw/NbtAndroidAutoRT/vid.dpi`
+  by hand and restarting the service. Page 10 now has a **DPI** button whose value is the current `vid.dpi` (or
+  "default"); its page (31) cycles 120 → 140 → 150 → 160, writes `vid.dpi` **and** `mode.dpi` (the file the picture
+  modes read), and says that a service restart applies it. On the decoder picture path (`decoder.mode`, fixed
+  1280×480) the button is inactive and says so. Details: `docs/DPI.md`.
+- Host checks: `tests/host/b10_dpi_test.cpp` (cycle, file parsing, label, rollback) and
+  `tests/host/check_dpi_page.py` (page 31, its button/action/models, unique ids, every reference, text ids 31..38 in
+  every language); `tests/host/check_plugin.sh` compiles the plugin file.
 ## Unreleased (REQ-091 B8)
 
 Code complete, **not car-tested**. Rollback: `entry-label.off` in the package directory keeps the old entry name; the

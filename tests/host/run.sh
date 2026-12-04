@@ -63,6 +63,14 @@ if test -f tests/host/b8_label_test.cpp; then
   $CC -std=gnu89 -O2 -Wall -Wextra -Werror -c src/android_auto/nbt_native_service.c -o "$OUT/native_service.o"
 fi
 # the HMI plugin file (the car's HMI libraries are not needed to compile it, only to link it)
+# B10: the dpi button (cycle, file value, label) and its page part
+if test -f tests/host/b10_dpi_test.cpp; then
+  $CXX -std=c++98 -O1 -Wall -Wextra -Werror tests/host/b10_dpi_test.cpp -o "$OUT/b10"
+  "$OUT/b10"
+fi
+if test -f tests/host/check_dpi_page.py; then
+  python3 tests/host/check_dpi_page.py
+fi
 if test -f tests/host/check_plugin.sh; then
   CXX="$CXX" sh tests/host/check_plugin.sh
 fi

@@ -18,6 +18,7 @@
 // Checked in this car's libraries: PluginApp::triggerEvent(unsigned), updateModel(unsigned, TextID const&),
 // TextID(unsigned) = ID(id, 0x28) (libCoreFramework.A.so); focusEvent/parentId are known to this HmiMain3D.
 #include "nbt_image_abi.hpp"
+#include "dpi_menu.hpp"
 #include "entry_label.hpp"
 #include <fcntl.h>
 #include <unistd.h>
@@ -70,6 +71,14 @@ const char* const kEntryLabelOff="/var/opt/hmi/data/rw/NbtAndroidAutoRT/entry-la
 // between software and hardware decoding (file decoder.hw in the package, read by boot.sh at the next start of the
 // head unit: nbt_decoder gets its car stream once per boot) and sends focus event 53 back to page 10
 const unsigned kDecoderState=30, kModelDecoder=6;
+// dpi button (REQ-091 B10): page 10 -> inert page 31 cycles the phone's dpi (120/140/150/160) and writes it where
+// boot.sh reads it; a service restart ("Android Auto neu starten") applies it. Model 71 is the button's current value,
+// model 72 the note page 31 shows. dpi-button.off switches the change off (the page then only says so).
+const unsigned kDpiState=31, kModelDpi=71, kModelDpiNote=72;
+const char* const kDpiFile="/var/opt/hmi/data/rw/NbtAndroidAutoRT/vid.dpi";       // every picture mode
+const char* const kDpiModeFile="/var/opt/hmi/data/rw/NbtAndroidAutoRT/mode.dpi";  // wins while a picture mode is on
+const char* const kDpiOff="/var/opt/hmi/data/rw/NbtAndroidAutoRT/dpi-button.off";
+const char* const kDecoderMode="/fs/ram3/nbt-aa-native/decoder.mode";
 const unsigned kRestartState=32;                     // "Android Auto neu starten" -> inert page 32, back to 10
 // Why iDrive "ignored" focus events for the rest of a drive (found by valinet, his car 2026-11-18, HmiMain3D
 // CFocusEvent::perform): every focus event of the page file counts how often it was performed and refuses from the
@@ -112,6 +121,23 @@ void launchService() {
 const char* const kPkg="/var/opt/hmi/data/rw/NbtAndroidAutoRT";
 const char* const kDecoderHw="/var/opt/hmi/data/rw/NbtAndroidAutoRT/decoder.hw";
 bool decoderHw() { return access(kDecoderHw,F_OK)==0; }
+// REQ-091 B10: the dpi the page currently holds (0 = no file), and writing it for the next service start
+int readDpi() {
+    char buf[32]; int fd=open(kDpiFile,O_RDONLY); if(fd<0) return 0;
+    ssize_t n=read(fd,buf,sizeof(buf)-1); close(fd); if(n<=0) return 0; buf[n]=0;
+    return dpi_menu::parse(buf);
+}
+bool writeOne(const char* path,int dpi) {
+    int fd=open(path,O_WRONLY|O_CREAT|O_TRUNC,0644); if(fd<0) return false;
+    char line[16]; int n=snprintf(line,sizeof(line),"%d\n",dpi);
+    bool ok=n>0&&write(fd,line,(size_t)n)==n; close(fd); return ok;
+}
+void writeDpi(int dpi) {
+    // both: vid.dpi for the classic picture, mode.dpi for anamorph/center800/split800 (boot.sh forces 150 there but
+    // lets mode.dpi win); one of them is the file the next start reads
+    writeOne(kDpiFile,dpi); writeOne(kDpiModeFile,dpi);
+}
+bool decoderPicture() { return access(kDecoderMode,F_OK)==0; }
 long g_lastMode=0;
 // restart of the Android Auto service (not the head unit): stop native_service, wait for its lock to go, run boot.sh
 // (restart button, user request 2026-11-08: recovery when Android Auto shows "connected" but the picture does not come)
@@ -227,7 +253,7 @@ public:
     bmw::PluginApp* app;
     bool stopping, polling, entryFocused, running;
     unsigned focusMask, visibleMask;
-    unsigned shownText; unsigned shownLabel; int shownMode; long window; unsigned holds, ignoredHolds; long lastSideHold, lastAutoHold; long long lastSideHoldMs, lastHoldMs, lastFocusMs;
+    unsigned shownText; unsigned shownDpi; unsigned shownLabel; int shownMode; long window; unsigned holds, ignoredHolds; long lastSideHold, lastAutoHold; long long lastSideHoldMs, lastHoldMs, lastFocusMs;
     Checker checker;
     Verifier verifier;
     Quick quick;
@@ -241,7 +267,7 @@ public:
     BackToEntry back;
     HoldSlot slots[kHoldCount];
     Entry():app(0),stopping(false),polling(false),entryFocused(false),running(false),focusMask(0),visibleMask(0),
-            shownText(0),shownLabel(entry_label::kTextBoth),shownMode(0),window(0),holds(0),ignoredHolds(0),lastSideHold(0),lastAutoHold(0),lastSideHoldMs(-100000),lastHoldMs(-100000),lastFocusMs(0),evIdx(kEvPoolCount-1),evUses(kEvPoolUses),entrySinceMs(0) {
+            shownText(0),shownDpi(0),shownLabel(entry_label::kTextBoth),shownMode(0),window(0),holds(0),ignoredHolds(0),lastSideHold(0),lastAutoHold(0),lastSideHoldMs(-100000),lastHoldMs(-100000),lastFocusMs(0),evIdx(kEvPoolCount-1),evUses(kEvPoolUses),entrySinceMs(0) {
         checker.e=this; verifier.e=this; quick.e=this;
         for(unsigned i=0;i<kHoldCount;++i){slots[i].e=this;slots[i].idx=i;}
     }
@@ -281,6 +307,8 @@ public:
         entry_label::Kind kind=entry_label::kUnknown;
         unsigned text=readStatus(&running,&kind);
         if(text!=shownText){bmw::TextID tx(text);app->updateModel(kStatusModel,tx);shownText=text;}
+        const unsigned dpiText=dpi_menu::textId(readDpi());
+        if(dpiText!=shownDpi){bmw::TextID d(dpiText);app->updateModel(kModelDpi,d);shownDpi=dpiText;}
         showLabel(kind);
         int mode=decoderHw()?1:2;
         if(mode!=shownMode){bmw::TextID a(mode==1?kTxtDecoderHw:kTxtDecoderSw);app->updateModel(kModelDecoder,a);shownMode=mode;}
@@ -324,6 +352,28 @@ public:
                 plog("decoder.hw now",decoderHw());e->shownMode=0;
             }
             e->app->post(&e->back,400);
+        }
+        return true;
+    }
+    // dpi page 31: cycle the value and write it, or say why nothing changes; back to page 10
+    static bool dpiFocus(void* self,const bmw::Parcel& p) {
+        Entry* e=static_cast<Entry*>(self);
+        bool focused=false;p.readBool(focused);
+        plog("dpi page focus",focused);
+        if(focused&&!e->stopping){
+            if(e->accidental())plog("dpi button ignored (pressed right after BACK)");
+            else if(access(kDpiOff,F_OK)==0){plog("dpi button off",1);}
+            else if(decoderPicture())plog("dpi button: decoder picture has a fixed size",1);
+            else {
+                const int dpi=dpi_menu::next(readDpi());
+                writeDpi(dpi);plog("dpi now",dpi);
+                e->shownDpi=0;
+            }
+            unsigned note=dpi_menu::kTextRestart;
+            if(access(kDpiOff,F_OK)==0)note=dpi_menu::kTextOff;
+            else if(decoderPicture())note=dpi_menu::kTextNoDecoder;
+            bmw::TextID n(note);e->app->updateModel(kModelDpiNote,n);
+            e->app->post(&e->back,600);
         }
         return true;
     }
@@ -515,6 +565,8 @@ bmw::IPluginApp* create(bmw::IDispatcher& d,const char* name,const bmw::Bundle& 
     app->addHandler(kDecoderState,kFocus,onDecoder);
     bmw::ActionDelegate onRestart={&entry,&Entry::restartFocus};
     app->addHandler(kRestartState,kFocus,onRestart);
+    bmw::ActionDelegate onDpi={&entry,&Entry::dpiFocus};
+    app->addHandler(kDpiState,kFocus,onDpi);
     for(unsigned i=0;i<kHoldCount;++i){
         bmw::ActionDelegate onHold={&entry.slots[i],&Entry::holdFocus};
         bmw::ActionDelegate onHoldVisible={&entry.slots[i],&Entry::holdVisibility};
