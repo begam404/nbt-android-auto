@@ -44,6 +44,11 @@ if test -f tests/host/a2_rvc_test.cpp; then
   $CXX -std=c++98 -O1 -Wall -Wextra -Werror tests/host/a2_rvc_test.cpp -o "$OUT/a2"
   "$OUT/a2"
 fi
+# B7: hold re-entry and the safety net when iDrive leaves the Android Auto page
+if test -f tests/host/b7_hold_test.cpp; then
+  $CXX -std=c++98 -O1 -Wall -Wextra -Werror tests/host/b7_hold_test.cpp -o "$OUT/b7"
+  "$OUT/b7"
+fi
 # A1: which sound source is live (audio_source.c is also compiled into the programs of the head unit)
 if test -f tests/host/a1_audio_test.cpp; then
   $CC -std=gnu89 -O2 -Wall -Wextra -Werror -c src/android_auto/audio_source.c -o "$OUT/audio_source.o"

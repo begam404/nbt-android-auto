@@ -2,6 +2,20 @@
 
 Versions are named after the build date of the installer payload.
 
+## Unreleased (REQ-091 B7)
+
+Code complete, **not car-tested** (only `libNbtAndroidAuto.so`, and it needs the car's HMI libraries). NBT system area:
+blocking the HMI's own input would need approval (`docs/KNOB-ISOLATION.md`); this branch does not do it.
+Rollback: `knob-isolation.off` in the package directory, no rebuild.
+
+- **Turns and presses no longer reach the page behind the picture.** `nbt_knob` only gets copies of the controller's
+  messages, so the HMI gets every turn too; the page kept iDrive on its hold state but lost the fight after BACK, the
+  split screen, a popup or the entry page. `hold_policy.hpp` now decides: back on a hold state at once (700 ms apart,
+  the 40/min guard still applies), the safety net retries up to 3 times **instead of hiding the picture**, a hard key
+  that stays with iDrive still means hide, and another iDrive page of its own is left alone. The README's installation
+  note now says why the split screen should be off.
+- Host checks: `tests/host/b7_hold_test.cpp` (focus loss, guard, safety net, leave key).
+
 ## Unreleased (REQ-091 B9)
 
 Code complete, **not built for QNX here and not car-tested** (`oneplus_native` changes: a QNX build is needed).

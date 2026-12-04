@@ -93,7 +93,10 @@ Navigation prompts of Android Auto still come from the phone over its normal Blu
 - **Restart NBT** needs the address of the car's gateway. The installer has a Gateway field with a Search button and looks it up itself if the field is empty; without an address the page says
   "Gateway not reachable" ([src/idrive/reboot/README.md](src/idrive/reboot/README.md)).
 - No map picture in the instrument cluster: the 6WB cluster shows pictures only in its top line (turn arrow, shields).
-- Switch iDrive split screen off (OPTION → split screen off): the picture uses the whole display.
+- Switch iDrive split screen off (OPTION → split screen off): the picture uses the whole display. This also
+  keeps turns and presses from reaching the split screen's own windows while Android Auto is in front
+  (REQ-091 B7: the page puts iDrive back on its hold state at once, but the head unit still gets every knob
+  turn itself — see [docs/KNOB-ISOLATION.md](docs/KNOB-ISOLATION.md)).
 - **Wired only.** Wireless Android Auto is not built in. One user reports that an aftermarket wireless Android Auto
   adapter on the car's USB port works in an F11, with occasional disconnects
   ([#3](https://github.com/JayJay3071/nbt-android-auto/issues/3)); I have not tested this myself.
