@@ -40,6 +40,8 @@
 #include <time.h>
 #include <unistd.h>
 
+#include "audio_source.h"
+
 #define IN_RATE 48000
 #define RING (IN_RATE * 2)        /* stereo frames, 2 s */
 #define TARGET (IN_RATE / 5)       /* jitter buffer: 200 ms */
@@ -350,15 +352,24 @@ static pthread_cond_t g_q_cond = PTHREAD_COND_INITIALIZER;
  * (--phone, /dev/wms/player1) delivers: its packets and its status answer, whatever the codec (an iPhone sends AAC,
  * status word 2 = 3). The player takes the codec from the status (recorded 2026-11-23: SBC before streaming, AAC once
  * the stream ran, within one open), so each change between the two sources is answered as "not streaming" for
- * HOLD_MS first. A session = status.txt of native_service (same directory) says connecting / starting_decoder /
- * running and is fresh. */
-#define HOLD_MS 1500
+ * hold_ms first. A session = status.txt of native_service (same directory) says connecting / starting_decoder /
+ * running and is fresh.
+ *
+ * REQ-091 A1: which of the sources is live is not decided here any more. audio_source.c decides once for this device,
+ * nbt_ipod_tap, nbt_a2i_play and native_service (REQ-091 A1: after a Bluetooth connection came and went, iDrive was
+ * on the plain Bluetooth audio entry while the session's sound was still handed to the player - two streams, or the
+ * "not streaming" answer for the entry the user had selected). The tick below asks it four times a second and follows
+ * its answer: emit_session (the session's PCM is encoded and queued), pass_phone (the phone's own packets are handed
+ * on), streaming (the status says "streaming"). Both are never true together and a change is held for audio.hold ms.
+ * The settings live in audio.conf (audio.hold, audio.dwell, audio.entry, audio.release, audio.flap_ms, audio.flap_max,
+ * audio.pin), the rollback is audio-conflict.off (copied here by boot.sh), see docs/AUDIO-SOURCES.md. */
 static const char* g_phone = "/dev/wms/player1";
 static const char* g_status = "status.txt";
-static volatile int g_session = 1; /* 1 = the session's sound (as before), 0 = the phone's own */
-static volatile long g_hold_until;  /* mono ms: until then neither source is handed out */
 static volatile int g_phone_fd = -1;
+static volatile int g_emit_session, g_pass_phone, g_streaming, g_quiet;
 static unsigned long long g_phone_packets, g_changes;
+static audio_state g_audio;
+static audio_config g_audio_cfg;
 
 static long mono_ms(void)
 {
@@ -381,19 +392,36 @@ static void queue_put(const unsigned char* packet, size_t len)
     pthread_mutex_unlock(&g_q_lock);
 }
 
-static int session_now(void)
+/* ---- REQ-091 A1: ask the shared decision which source is live ---------------------------------------------------- */
+static void policy_update(void)
 {
-    char line[80];
-    struct stat st;
-    FILE* f = !stat(g_status, &st) && time(0) - st.st_mtime <= 10 ? fopen(g_status, "r") : 0;
-    int on = 0;
-    while (f && fgets(line, sizeof(line), f))
-        if (!strncmp(line, "state=", 6))
-            on = !strncmp(line + 6, "running", 7) || !strncmp(line + 6, "starting_decoder", 16) ||
-                 !strncmp(line + 6, "connecting", 10);
-    if (f)
-        fclose(f);
-    return on;
+    audio_inputs in;
+    audio_decision d;
+    audio_inputs_read(&in, ".", time(0));
+    if (g_status && *g_status && strcmp(g_status, "status.txt")) /* --status <file>: the service's status elsewhere */
+        in.session = audio_session_read(g_status, time(0));
+    if (!g_phone || !*g_phone) { /* --phone "": never the phone's own sound (the behaviour before 2026-11-26) */
+        in.session = 1;
+        in.phone_bt = 0;
+        in.claimed = 0;
+    }
+    d = audio_policy_step(&g_audio, &g_audio_cfg, &in, (double)mono_ms());
+    if (d.changed) {
+        note("sound source now %s%s%s", audio_source_name(d.source),
+             d.pinned ? " (a connection that comes and goes: kept for a while)" : "",
+             in.rollback ? " [audio-conflict.off: old behaviour]" : "");
+        pthread_mutex_lock(&g_q_lock); /* start with packets of the new source */
+        g_q_count = 0;
+        pthread_mutex_unlock(&g_q_lock);
+        ++g_changes;
+    }
+    if (d.quiet != g_quiet) {
+        g_quiet = d.quiet;
+        note(d.quiet ? "sound held silent (a call or guidance is on)" : "sound allowed again");
+    }
+    g_emit_session = d.emit_session;
+    g_pass_phone = d.pass_phone;
+    g_streaming = d.streaming;
 }
 
 /* reads the phone's stream all the time (so the stock device never backs up) and hands it on while no session runs */
@@ -424,7 +452,7 @@ static void* phone(void* arg)
             sleep(1);
             continue;
         }
-        if (!g_session && mono_ms() >= g_hold_until) {
+        if (g_pass_phone) {
             queue_put(packet, (size_t)n);
             ++g_phone_packets;
         }
@@ -502,7 +530,7 @@ static void* encoder(void* arg)
             }
             continue;
         }
-        if (g_session && mono_ms() >= g_hold_until)
+        if (g_emit_session)
             queue_put(packet, len);
         ++g_packets;
         if (!real)
@@ -582,10 +610,9 @@ static int d_devctl(resmgr_context_t* ctp, io_devctl_t* msg, iofunc_ocb_t* ocb)
 {
     if ((msg->i.dcmd & 0xffff) == 0x0520 && msg->i.nbytes >= 32) {
         uint32_t* v = (uint32_t*)_DEVCTL_DATA(msg->o);
-        const int held = mono_ms() < g_hold_until;
-        const int streaming = g_read_packets > 0 && !held && g_session;
+        const int streaming = g_streaming; /* REQ-091 A1: "not streaming" for the source that is not live */
         static int logged[2];
-        if (!g_session && !held && g_phone_fd >= 0) { /* the phone's own stream: its status as it is */
+        if (g_pass_phone && g_phone_fd >= 0) { /* the phone's own stream: its status as it is */
             unsigned char own[32];
             memset(own, 0, sizeof(own));
             if (devctl(g_phone_fd, (int)msg->i.dcmd, own, sizeof(own), 0) == EOK) {
@@ -686,6 +713,12 @@ int main(int argc, char** argv)
     }
     if (!g_fifo || g_bitpool < 2 || g_bitpool > 250 || (g_rate != 44100 && g_rate != 48000))
         return 2;
+    /* REQ-091 A1: the settings file next to the program (audio.conf, values only a car test can settle) and the
+     * first look at the sources, so the first status answer already says which one is live */
+    audio_config_defaults(&g_audio_cfg);
+    audio_config_load(&g_audio_cfg, "audio.conf");
+    audio_state_init(&g_audio);
+    policy_update();
     if (log && !freopen(log, "a", stderr))
         return 2;
     memset(&sa, 0, sizeof(sa));
@@ -728,21 +761,15 @@ int main(int argc, char** argv)
     pool = thread_pool_create(&pattr, 0);
     if (!pool || thread_pool_start(pool) < 0)
         return 6;
-    note("A2DP device %s: SBC %d Hz, bitpool %d, %u bytes per frame, sound from %s", path, g_rate, g_bitpool,
-         (unsigned)frame_length(), g_fifo);
+    note("A2DP device %s: SBC %d Hz, bitpool %d, %u bytes per frame, sound from %s%s (hold %d ms, dwell %d ms, "
+         "entry %d ms, release %d ms)%s",
+         path, g_rate, g_bitpool, (unsigned)frame_length(), g_fifo, audio_source_name(g_audio.source), g_audio_cfg.hold_ms,
+         g_audio_cfg.dwell_ms, g_audio_cfg.entry_ms, g_audio_cfg.release_ms,
+         audio_rollback(".") ? ", audio-conflict.off: old behaviour" : "");
     while (!g_stop) {
         int tick;
         for (tick = 0; tick < 4 && !g_stop; ++tick) { /* which source: looked at four times a second */
-            const int on = *g_phone ? session_now() : 1;
-            if (on != g_session) {
-                g_hold_until = mono_ms() + HOLD_MS;
-                g_session = on;
-                pthread_mutex_lock(&g_q_lock);
-                g_q_count = 0;
-                pthread_mutex_unlock(&g_q_lock);
-                ++g_changes;
-                note("source now %s", on ? "the phone session" : "the phone's own Bluetooth sound");
-            }
+            policy_update();
             usleep(250000);
         }
         if (++seconds % 60 == 0)

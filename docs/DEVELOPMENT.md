@@ -113,6 +113,18 @@ byte-identical (`oneplus_native` apart from the symbol table), except `nbt_hwvid
 identical apart from the symbol table (file names). `nbt_hwvideo` differs on purpose: the source has one more
 read-only diagnostic option (`--registry-all`, 2026-11-08) than the shipped program.
 
+## Host tests
+
+Parts of the code that do not touch the head unit are tested on the PC (C++98 and plain C, no QNX, no car):
+
+```sh
+sh tests/host/run.sh
+```
+
+Covers `audio_source` (REQ-091 A1: which sound source is live - the module `scripts/build-qnx.sh` compiles into
+`nbt_aa_wms`, `nbt_ipod_tap`, `nbt_a2i_play` and `native_service`). `g++`/`gcc`, `clang++`/`clang` or `zig c++`/`zig cc`
+is enough.
+
 ## Installer and release
 
 1. `python installer/make_payload.py <version> --built build/qnx-build-<time> --pem-dir <folder with cert.pem, key.pem, ca.pem>`

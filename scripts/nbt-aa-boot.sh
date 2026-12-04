@@ -34,6 +34,21 @@ if test -n "$IAP"; then
   echo 'ipod over bluetooth mode on'
 elif test -x $P/nbt_a2i_play; then cp $P/nbt_a2i_play $R/nbt_a2i_play && chmod 700 $R/nbt_a2i_play; fi
 if test -e $P/sound.args; then cp $P/sound.args $R/sound.args; fi
+# Sound source (REQ-091 A1): ONE decision, written to $R/audio.mode and read by every program that can touch the sound
+# (nbt_aa_wms, nbt_ipod_tap, nbt_a2i_play) and by native_service, instead of each of them guessing from iap.off,
+# sound.args and status.txt: "iap" = the iPod-over-Bluetooth device nbt_aa_wms carries the session's sound, "a2i" = the
+# amplifier input of nbt_a2i_play. Two players on the same audio.fifo split the PCM between them, which is the broken
+# sound of REQ-091 A1.
+if test -n "$IAP"; then AUDIO_MODE=iap; else AUDIO_MODE=a2i; fi
+printf '%s\n' $AUDIO_MODE > $R/audio.mode
+echo "sound source mode: $AUDIO_MODE"
+rm -f $R/ipod.obs $R/avrcp.obs   # an observation of the last run must not pick the source of this one
+# Values only a car test can settle (audio.hold, audio.dwell, audio.entry, audio.release, audio.flap_ms, audio.flap_max,
+# audio.pin): $P/audio.conf is copied next to the programs; without it the defaults of src/android_auto/audio_source.c.
+if test -f $P/audio.conf; then cp $P/audio.conf $R/audio.conf; echo "audio settings: `tr '\n' ' ' < $R/audio.conf`"; else rm -f $R/audio.conf; fi
+# Rollback of REQ-091 A1: $P/audio-conflict.off (for ever) or touch $R/audio-conflict.off (for the running service) puts
+# the programs back to the behaviour before it, without a new build.
+if test -e $P/audio-conflict.off; then touch $R/audio-conflict.off; echo 'audio-conflict.off: sound source selection as before REQ-091 A1'; else rm -f $R/audio-conflict.off; fi
 # Sound on the Bluetooth audio source (car 2026-11-23): with sound.args "input_stereo_0 2" the Android Auto media
 # sound goes to the amplifier input the head unit routes for its Bluetooth / iPod sources, so it is heard on the
 # phone's Bluetooth audio entry in iDrive (phone connected by Bluetooth as usual) and not in the music collection.

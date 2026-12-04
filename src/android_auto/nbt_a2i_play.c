@@ -27,6 +27,8 @@
 #include <time.h>
 #include <unistd.h>
 
+#include "audio_source.h"
+
 #pragma pack(push, 4)
 typedef struct {
     uint32_t magic, direction, field_08, mode, buffer_size, channels, bytes_per_sample, sample_rate, field_20;
@@ -140,9 +142,20 @@ int main(int argc, char** argv)
     int starved = 0;
     if (argc < 2 || nch < 2 || nch > 8)
         return 2;
+    /* REQ-091 A1: in the iPod-over-Bluetooth mode nbt_aa_wms is the sound player of the same audio.fifo. Two readers
+     * split the PCM between them (each gets part of the frames, both play broken sound), so a player that was left
+     * over from the other mode must not touch the FIFO or the amplifier input. boot.sh writes audio.mode; without
+     * that file (a package from before REQ-091 A1) this program runs as before, and audio-conflict.off restores
+     * the old behaviour as well. */
     signal(SIGTERM, stopped);
     signal(SIGINT, stopped);
     signal(SIGPIPE, SIG_IGN);
+    if (audio_mode_read(".") == 1 && !audio_rollback(".")) {
+        printf("audio.mode=iap: nbt_aa_wms plays the sound, this program leaves the FIFO alone\n");
+        while (!stop)
+            sleep(1);
+        return 0;
+    }
     lib = dlopen("/opt/sys/lib/liba2i_client.so", RTLD_NOW);
     if (!lib) {
         printf("dlopen: %s\n", dlerror());

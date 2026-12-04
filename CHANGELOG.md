@@ -2,6 +2,29 @@
 
 Versions are named after the build date of the installer payload.
 
+
+## Unreleased
+
+Only code, not tested in a car (REQ-091 A1). Rollback: `audio-conflict.off` in the package directory (or in the
+runtime directory for the running programs) restores the behaviour below without a new build.
+
+- **Sound: one decision about which source is live.** Until now each program kept its own half of the state
+  (`nbt_aa_wms` only looked at `status.txt`, `nbt_ipod_tap` at `iap.claimed`, `boot.sh` at `iap.off` and
+  `sound.args`). With iDrive on the plain Bluetooth audio entry while a session ran, the session's sound was still
+  handed to a player that iDrive was not playing (silence, or two streams at once), and a Bluetooth connection that
+  came and went left the sound with the wrong player until the next restart. `src/android_auto/audio_source.c` now
+  decides once for `nbt_aa_wms`, `nbt_ipod_tap`, `nbt_a2i_play` and `native_service`: exactly one of the session's
+  sound, the phone's own Bluetooth stream and the amplifier input is live, the other answers "not streaming", a change
+  is held for 1.5 s so the player drops the old stream first, a source has to be seen for 2 s before it is taken, and a
+  source that flips more than four times in 20 s is pinned. Which entry iDrive plays is taken from the requests the two
+  entries' players make (`avrcp.obs`, `ipod.obs`). The page's state file now carries `audio=session|phone|a2i|none`,
+  and `audio.conf` holds the delays a car test has to settle (`audio.hold`, `audio.dwell`, `audio.entry`,
+  `audio.release`, `audio.flap_ms`, `audio.flap_max`, `audio.pin`). A leftover `nbt_a2i_play` next to `nbt_aa_wms` no
+  longer opens the sound FIFO (two readers split the PCM). A call or guidance can hold both sources silent
+  (`phone.call`, `nav.duck`) and the old source comes back 1.2 s later - the producer of those two files is still open
+  on the car, until then nothing changes. Details: `docs/AUDIO-SOURCES.md`, host tests: `tests/host/run.sh` (78
+  checks).
+
 ## 2026.11.28 (pre-release)
 
 Only the installer changed; the programs for the head unit are the ones of 2026.11.26, unchanged. The two additions
