@@ -2,6 +2,22 @@
 
 Versions are named after the build date of the installer payload.
 
+## Unreleased (REQ-091 B9)
+
+Code complete, **not built for QNX here and not car-tested** (`oneplus_native` changes: a QNX build is needed).
+Rollback: `mic.off` and `ptt.off` in the package directory, no rebuild.
+
+- **The Assistant gets the car microphone.** NBT-AAD (pinned 41975f2) already answers the phone's microphone request
+  on channel 14 and sends the Assistant key on a long press of the steering-wheel voice button; what was missing was
+  our side. `aa_video_capture.cpp` now starts `aa_mic` when the phone opens the microphone and sends the PCM with
+  `postMicData()`; `aa_mic` opens `/output_mono_AirPlayUL` (16 kHz mono, factory echo-cancelled) first and
+  `/output_multich_0` (22050 Hz 4 ch, the plain NBT microphone bus) second, converts to 16 kHz mono
+  (`aa_mic_pcm.hpp`) and keeps `/fs/ram3/nbt-aa-mic` up while it runs. `voice.state` and the log say which endpoint
+  opened and how many bytes went out. `boot.sh` sets `NBT_PTT_ASSISTANT=1` (long press = Assistant, short press =
+  BMW voice; `ptt.off` disables). No NBT-AAD patch was needed. Details: `docs/AA-VOICE.md`.
+- Host checks: `tests/host/b9_mic_test.cpp` (rate conversion, channels, gain/clipping, silence, `mic.off`) and
+  `tests/host/check_capture.sh` (compiles `aa_mic.cpp` and `aa_video_capture.cpp` against the session stub).
+
 ## Unreleased (REQ-091 A1)
 
 Only code, not tested in a car (REQ-091 A1). Rollback: `audio-conflict.off` in the package directory (or in the

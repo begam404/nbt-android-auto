@@ -50,3 +50,11 @@ if test -f tests/host/a1_audio_test.cpp; then
   $CXX -std=c++98 -O1 -Wall -Wextra -Werror tests/host/a1_audio_test.cpp "$OUT/audio_source.o" -o "$OUT/a1"
   "$OUT/a1"
 fi
+# B9: the car microphone's conversion (rate, channels, gain, silence) and the capture file's syntax
+if test -f tests/host/b9_mic_test.cpp; then
+  $CXX -std=c++98 -O1 -Wall -Wextra -Werror tests/host/b9_mic_test.cpp -o "$OUT/b9"
+  "$OUT/b9"
+fi
+if test -f tests/host/check_capture.sh; then
+  CXX="$CXX" sh tests/host/check_capture.sh
+fi
