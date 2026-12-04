@@ -60,3 +60,25 @@ prints pictures per second and errors.
 ## Not taken from the fork
 
 The fork's trip computer box over the picture (`--panel`) is not part of this project's copy of `nbt_decoder`.
+
+## Coming back from the reversing camera (REQ-091 A2, code complete, not car-tested)
+
+Upstream issues #42, #55, #67 and PR #47 (CarPlay): when the reversing camera takes the screen the phone stops sending
+pictures, and after the camera the Android Auto picture often does not come back - "Phone Connected" and nothing else
+until the head unit is restarted. PR #47 fixed the CarPlay side with "3 s without a frame -> ask for a key frame"; the
+Android Auto side had no such timer. Asking is done with the video focus: `NATIVE`, then `PROJECTED` again, and the
+phone answers with an IDR picture.
+
+- `oneplus_native` (`aa_video_capture.cpp`, `rvc_return.hpp`): a timer of its own, next to the decoder-restart path.
+  While the page is visible and no picture has arrived for 3 s, it asks - at most three times per return, 3 s apart -
+  and it never ends the session, never restarts the decoder and never touches the stream. A quiet camera screen is left
+  alone (no asks while `/fs/ram3/nbt-aa-hidden` exists).
+- `nbt_decoder` (`decoder.recover`, default 6000 ms): right after the page comes back, a still missing picture does not
+  hide the window; it stays up with the last picture until the key frame arrives (stale hiding resumes after that).
+  A second car stream in one process - the thing that took the head unit down (issues #57, PR #70) - is refused
+  explicitly.
+- 25 s without a key frame after a decoder restart still ends the session, as before; the camera path does not.
+
+Rollback: `touch /var/opt/hmi/data/rw/NbtAndroidAutoRT/rvc-return.off` (copied into the runtime folder by `boot.sh`;
+`NBT_AA_RVC_RETURN=0` works too) and `decoder.recover` with `0` restore the old behaviour. Log lines: `AA_RVC ...`,
+`window: page back ...`.

@@ -2,6 +2,15 @@
 
 Versions are named after the build date of the installer payload.
 
+## Unreleased (REQ-091 A2)
+
+Code complete, **not car-tested** (no car available).
+
+- **A2: back from the reversing camera.** A key-frame ask of its own (video focus `NATIVE` -> `PROJECTED`, at most
+  3 times, 3 s apart, never ending the session) when the picture stays away after the camera, and `decoder.recover`
+  keeps the window up instead of hiding it while the key frame is on its way. A second car stream in one boot is
+  refused explicitly. Rollback: `rvc-return.off`, `decoder.recover` = 0.
+
 ## 2026.11.28 (pre-release)
 
 Only the installer changed; the programs for the head unit are the ones of 2026.11.26, unchanged. The two additions
