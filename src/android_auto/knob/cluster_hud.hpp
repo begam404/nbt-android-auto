@@ -1,5 +1,5 @@
 // cluster_hud - text encoding, FBlock instance and vehicle profile for nbt_cluster (REQ-091 A4).
-// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+// SPDX-License-Identifier: GPL-3.0-only
 //
 // Until REQ-091 nbt_cluster could only talk to the 6WB cluster: FBlock 0x82 instance 00 in the MOST header, payload
 // instances 0x1A..0x1C for the text fields, and every text was sent as ISO-8859-15 with characters outside Latin-1
