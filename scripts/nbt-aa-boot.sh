@@ -119,6 +119,17 @@ if test $MODE != classic; then
   if test -f $P/mode.dpi; then DPI=`sed 1q $P/mode.dpi`; fi
 fi
 echo "picture mode $MODE, dpi $DPI"
+# Voice (REQ-091 B9): a long press of the steering-wheel voice button starts the phone's Assistant (NBT-AAD sends the
+# SEARCH key on input channel 7). A short press stays the BMW voice dialog, iDrive keeps receiving the button either
+# way, and the car microphone goes to the phone while the Assistant has it open (oneplus_native, mic.off disables).
+# Off: touch $P/ptt.off.
+if test -e $P/ptt.off; then
+  echo 'voice button: iDrive voice only (ptt.off)'
+else
+  NBT_PTT_ASSISTANT=1
+  export NBT_PTT_ASSISTANT
+  echo 'voice button: long press starts the Assistant'
+fi
 cd $R
 NBT_VID_DPI=$DPI NBT_VID_INSETS=0,180,0,0 LD_LIBRARY_PATH=/opt/mm/lib:/opt/mm/lib/cinemo:/lib:/usr/lib ./native_service </dev/null >/dev/null 2>&1 &
 echo "native_service started pid=$!"

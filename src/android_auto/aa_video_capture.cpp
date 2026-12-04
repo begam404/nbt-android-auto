@@ -17,6 +17,7 @@
 #include "aa_session.hpp"
 #include "h264_sps_timing.hpp"
 #include "rvc_return.hpp"
+#include "aa_mic.h"
 #include <sys/socket.h>
 #include <sys/select.h>
 #include <sys/stat.h>
@@ -777,6 +778,58 @@ void* audio_writer(void*)
 //   0x8001 MediaPlaybackStatus   {1 state (1 stopped, 2 playing, 3 paused), 2 media source (app name),
 //                                 3 playback position in seconds}                              about once a second
 //   0x8003 MediaPlaybackMetadata {1 song, 2 artist, 3 album, 4 album art (image file bytes), 6 duration in seconds}
+// ===== Android Auto voice session (channel 14): the car microphone (REQ-091 B9) ==================================
+// The phone opens the microphone for the Assistant or voice search (AVInputOpenRequest on channel 14). NBT-AAD answers
+// it already; the car side was missing: nothing opened the NBT's microphone. aa_mic opens it (echo-cancelled uplink
+// first, the plain microphone bus second), converts to 16 kHz mono and hands the PCM to the session, which sends it to
+// the phone while the microphone is open. /fs/ram3/nbt-aa-native/voice.state says what happened (car test).
+// Off: NBT_AA_MIC=0 or /var/opt/hmi/data/rw/NbtAndroidAutoRT/mic.off.
+aa_mic::Capture g_mic;
+unsigned long long g_mic_bytes;
+const char* const kMicOff = "/var/opt/hmi/data/rw/NbtAndroidAutoRT/mic.off";
+const char* const kVoiceState = "/fs/ram3/nbt-aa-native/voice.state";
+
+void writeVoice(bool open, const char* reason) {
+    FILE* f = fopen((std::string(kVoiceState) + ".tmp").c_str(), "w");
+    if (!f)
+        return;
+    fprintf(f, "open=%d\nbytes=%llu\nreason=%s\n", open ? 1 : 0, g_mic_bytes, reason);
+    fclose(f);
+    rename((std::string(kVoiceState) + ".tmp").c_str(), kVoiceState);
+}
+
+void mic_sink(const unsigned char* pcm, size_t n, void* user) {
+    nbt::AASession* session = static_cast<nbt::AASession*>(user);
+    if (session)
+        session->postMicData(pcm, n);
+    g_mic_bytes += n;
+}
+
+// capture thread: did the endpoint open? (the session thread never waits for the audio manager)
+void mic_state(bool ok, const char* why, void*) {
+    if (ok) {
+        printf("AA_MIC open: %s\n", why);
+        writeVoice(true, why);
+    } else {
+        printf("AA_MIC not open: %s\n", why);
+        writeVoice(false, why);
+    }
+}
+
+// session thread: the phone opened or closed the microphone
+void mic_request(bool open, void* user) {
+    if (open) {
+        if (!g_mic.start(mic_sink, user, mic_state, 0)) {
+            printf("AA_MIC open requested, no capture thread\n");
+            writeVoice(false, "no-thread");
+        }
+    } else {
+        g_mic.stop();
+        printf("AA_MIC closed after %llu bytes\n", g_mic_bytes);
+        writeVoice(false, "closed");
+    }
+}
+
 // media.state is rewritten atomically whenever something changes; "track" counts the song changes, "cover" is the size
 // of media.cover (0 = none; the picture itself is written before the state file names it).
 const char* const kMediaState = "/fs/ram3/nbt-aa-native/media.state";
@@ -1189,6 +1242,17 @@ extern "C" int nbt_video_capture_run(nbt_capture_transfer transfer, void* contex
         unlink("/fs/ram3/nbt-aa-native/nav.state");
         g_refocus_at = 0;
         session.setVideoFocusCallback(focus_request, 0);
+        // REQ-091 B9: answer the phone's microphone request with the car microphone
+        {
+            const char* mic = getenv("NBT_AA_MIC");
+            if (aa_mic::enabled(mic, access(kMicOff, F_OK) == 0)) {
+                g_mic_bytes = 0;
+                session.setMicRequestCallback(mic_request, &session);
+                printf("AA_MIC enabled (channel 14, %s)\n", getenv("NBT_AA_MIC_ENDPOINT") ? getenv("NBT_AA_MIC_ENDPOINT") : "auto endpoint");
+            } else {
+                printf("AA_MIC off (NBT_AA_MIC=0 or mic.off)\n");
+            }
+        }
         if (getenv("NBT_AA_AUDIO_FIFO")) {
             pthread_t audio_thread;
             g_audio_stop = false;
@@ -1360,8 +1424,10 @@ extern "C" int nbt_video_capture_run(nbt_capture_transfer transfer, void* contex
     if (bye_until)
         printf("AA_BYEBYE %s\n", session.isActive() ? "session still open: closing it" : "session ended cleanly");
     shutdown(c.socket, SHUT_RDWR);
+    g_mic.stop();
     session.stop();
     if (c.live) {
+        unlink(kVoiceState);
         unlink("/fs/ram3/nbt-aa-native/nav.state");
         unlink(kMediaState);
         unlink(kMediaCover);
