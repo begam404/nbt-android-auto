@@ -2,6 +2,18 @@
 
 Versions are named after the build date of the installer payload.
 
+## Unreleased (REQ-091 A4)
+
+Code complete, **not car-tested** (no car available): every value a car decides is a runtime setting, and the
+default keeps the behaviour that was verified on the 6WB.
+
+- **A4: other clusters and non-Latin text.** `nbt_cluster` no longer hard-wires FBlock instance `00`, the text instances
+  `0x1A`-`0x1C` and ISO-8859-15: a profile (`--profile 6wb|6wa-hud`, `cluster.conf`) selects the FBlock instance
+  (`00` cluster / `02` windshield HUD), the MOST string encoding (`00` UTF-16 / `01` ISO-8859-15 / `02` UTF-8), which
+  instance is which field, and whether icons/lanes/bar/container exist. Korean road names no longer become `?????` when
+  the encoding is UTF-16 or UTF-8, and the street field is cut in characters. `--texttest ENC INST TEXT` is the one
+  command that decides encoding and instance on a car. Rollback: no `cluster.conf` = the 6WB defaults.
+
 ## 2026.11.28 (pre-release)
 
 Only the installer changed; the programs for the head unit are the ones of 2026.11.26, unchanged. The two additions
