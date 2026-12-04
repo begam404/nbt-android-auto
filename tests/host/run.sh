@@ -49,6 +49,11 @@ if test -f tests/host/a3_call_test.cpp; then
   $CXX -std=c++98 -O1 -Wall -Wextra -Werror tests/host/a3_call_test.cpp -o "$OUT/a3"
   "$OUT/a3"
 fi
+# A5: autostart (the service's request, the page's boot hold, its delay and cap)
+if test -f tests/host/a5_autostart_test.cpp; then
+  $CXX -std=c++98 -O1 -Wall -Wextra -Werror tests/host/a5_autostart_test.cpp -o "$OUT/a5"
+  "$OUT/a5"
+fi
 # A1: which sound source is live (audio_source.c is also compiled into the programs of the head unit)
 if test -f tests/host/a1_audio_test.cpp; then
   $CC -std=gnu89 -O2 -Wall -Wextra -Werror -c src/android_auto/audio_source.c -o "$OUT/audio_source.o"

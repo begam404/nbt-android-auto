@@ -20,6 +20,7 @@
 #include "nbt_image_abi.hpp"
 #include "dpi_menu.hpp"
 #include "entry_label.hpp"
+#include "autostart.h"
 #include <fcntl.h>
 #include <unistd.h>
 #include <stdio.h>
@@ -62,6 +63,13 @@ const char* const kRequest="/fs/ram3/nbt-aa-request";
 const char* const kHidden="/fs/ram3/nbt-aa-hidden";
 const char* const kState="/fs/ram3/nbt-aa-state";
 const char* const kLeave="/fs/ram3/nbt-aa-leave";
+// REQ-091 A5: boot.sh writes autostart.mode (unless autostart.off is in the package) and native_service then writes the
+// request itself when a phone is on USB. The page has to bring Android Auto in front by itself, because no page was
+// opened: one hold after autostart.delay (default 30 s; the HMI is not up before ~26 s), at most 3 in the first two
+// minutes, and never once the driver used the entry page.
+const char* const kAutostartMode="/fs/ram3/nbt-aa-native/autostart.mode";
+const char* const kAutostartDelay="/fs/ram3/nbt-aa-native/autostart.delay";
+const char* const kAutostartOff="/var/opt/hmi/data/rw/NbtAndroidAutoRT/autostart.off";
 // REQ-091 A3: the phone's call as the AA session reports it (phone status channel, phone.state). While a call runs the
 // page keeps trying to stay in front of the HMI's own telephone screen, which the TCB's HFP state opens there. That the
 // telephone screen can be suppressed at all is the head-unit side of A3 ([승인요청], docs/AA-CALL.md); this is the part
@@ -211,6 +219,16 @@ unsigned readStatus(bool* running, entry_label::Kind* kind=0) {
     return kTxtConnectUsb;
 }
 class Entry;
+// REQ-091 A5: with autostart the driver never opened the page, so nobody moves iDrive to the hold state. This runnable
+// posts one hold after autostart.delay (default 30 s) when nbt-aa-state says a phone is present, retries twice 30 s
+// apart while nothing has the focus yet, and stops for good once the entry page got the focus (the driver is using the
+// system). It is sent from create(), delayed, on the HMI thread.
+class BootHold : public bmw::Runnable {
+public:
+    Entry* e; unsigned attempt; bool pending;
+    BootHold():e(0),attempt(0),pending(false) {}
+    void run();
+};
 // REQ-091 A3: while the phone reports a call (phone.state call=1, written by the AA session), the HMI's telephone page may
 // take the focus away from the hold state. This runnable puts iDrive back on a hold state - at most 8 times per call and
 // never more often than every 2 s, so the focus-event pool and the loop guard of the page are not burned. When the call
@@ -268,11 +286,13 @@ class Entry : public bmw::Runnable {
 public:
     bmw::PluginApp* app;
     bool stopping, polling, entryFocused, running;
+    bool everUserFocused;    // REQ-091 A5: the entry page was focused at least once (autostart then leaves the system alone)
     unsigned focusMask, visibleMask;
     unsigned shownText; unsigned shownDpi; unsigned shownLabel; int shownMode; long window; unsigned holds, ignoredHolds; long lastSideHold, lastAutoHold; long long lastSideHoldMs, lastHoldMs, lastFocusMs;
     Checker checker;
     Verifier verifier;
     Quick quick;
+    BootHold bootHold;
     CallGuard callGuard;
     unsigned evIdx, evUses;   // the pool event in use and how often it was sent (kept for the whole HMI run)
     long long entrySinceMs;   // when the entry page last got the focus
@@ -283,9 +303,9 @@ public:
     bool accidental() { readStatus(&running); return running&&now_ms()-entrySinceMs<4000; }
     BackToEntry back;
     HoldSlot slots[kHoldCount];
-    Entry():app(0),stopping(false),polling(false),entryFocused(false),running(false),focusMask(0),visibleMask(0),
+    Entry():app(0),stopping(false),polling(false),entryFocused(false),running(false),everUserFocused(false),focusMask(0),visibleMask(0),
             shownText(0),shownDpi(0),shownLabel(entry_label::kTextBoth),shownMode(0),window(0),holds(0),ignoredHolds(0),lastSideHold(0),lastAutoHold(0),lastSideHoldMs(-100000),lastHoldMs(-100000),lastFocusMs(0),evIdx(kEvPoolCount-1),evUses(kEvPoolUses),entrySinceMs(0) {
-        checker.e=this; verifier.e=this; quick.e=this; callGuard.e=this;
+        checker.e=this; verifier.e=this; quick.e=this; bootHold.e=this; callGuard.e=this;
         for(unsigned i=0;i<kHoldCount;++i){slots[i].e=this;slots[i].idx=i;}
     }
     bool holdFocused() const { return focusMask!=0; }
@@ -345,6 +365,7 @@ public:
     static bool entryFocus(void* self,const bmw::Parcel& p) {
         Entry* e=static_cast<Entry*>(self);
         bool focused=false;p.readBool(focused);
+        if(focused){e->everUserFocused=true;}    // REQ-091 A5: from here on autostart does not take the screen
         e->entryFocused=focused;e->lastFocusMs=now_ms();
         if(focused)e->entrySinceMs=e->lastFocusMs;
         plog("entry focus",focused);
@@ -460,6 +481,16 @@ void Verifier::run() {
     ++e->ignoredHolds;
     touch(kHidden);
 }
+// REQ-091 A5: is a phone on USB as native_service sees it? (nbt-aa-state, rewritten every 2 s while it runs)
+bool phonePresent() {
+    char buf[192];
+    int fd=open(kState,O_RDONLY);
+    if(fd<0)return false;
+    ssize_t n=read(fd,buf,sizeof(buf)-1); close(fd);
+    if(n<=0)return false;
+    buf[n]=0;
+    return strstr(buf,"phone=1")!=0;
+}
 // REQ-091 A3: phone.state from the AA session (call=1 while the phone reports a call)
 bool phoneCall() {
     char buf[256];
@@ -469,6 +500,37 @@ bool phoneCall() {
     if(n<=0)return false;
     buf[n]=0;
     return strstr(buf,"\ncall=1\n")!=0 || (n>5 && !strncmp(buf,"call=1",6));
+}
+// autostart.delay (seconds), default 30 - car-tuned without a rebuild
+int autostartDelay() {
+    char buf[16];
+    int fd=open(kAutostartDelay,O_RDONLY);
+    if(fd<0)return autostart_delay_seconds(0);
+    ssize_t n=read(fd,buf,sizeof(buf)-1); close(fd);
+    if(n<=0)return autostart_delay_seconds(0);
+    buf[n]=0;
+    return autostart_delay_seconds(buf);
+}
+void BootHold::run() {
+    pending=false;
+    if(!e||e->stopping||!e->app)return;
+    if(access(kAutostartOff,F_OK)==0)return;              // autostart.off (boot.sh wrote no autostart.mode then)
+    if(access(kAutostartMode,F_OK)!=0)return;             // no autostart at this start
+    if(e->everUserFocused)return;                        // the driver is using the system: never take the screen
+    const bool phone=phonePresent();
+    const bool inFront=e->holdFocused()||e->entryFocused;
+    if(phone&&!inFront&&autostart_boot_hold_attempt((int)attempt,3,1,inFront?1:0,0)){
+        ++attempt;
+        plog("autostart: phone present, hold without the page",(int)attempt);
+        e->lastHoldMs=-100000;                            // the start is the reason, not a focus burst
+        e->hold("autostart: phone present at boot");
+    } else if(phone&&inFront) {
+        return;                                           // already in front
+    }
+    if(attempt<3&&!e->stopping&&e->app&&!pending&&!e->everUserFocused){
+        pending=true;
+        e->app->post(this,autostart_retry_seconds()*1000);
+    }
 }
 void CallGuard::run() {
     pending=false;
@@ -602,6 +664,7 @@ bmw::IPluginApp* create(bmw::IDispatcher& d,const char* name,const bmw::Bundle& 
     if(created)return 0;
     bmw::PluginApp* app=new bmw::PluginApp(d,bmw::BasicString<char>(name),p,c);
     entry.app=app;entry.stopping=false;entry.polling=false;entry.checker.e=&entry;entry.checker.pending=false;entry.verifier.e=&entry;entry.verifier.pending=false;entry.quick.e=&entry;entry.quick.pending=false;
+    entry.bootHold.e=&entry;entry.bootHold.attempt=0;entry.bootHold.pending=false;entry.everUserFocused=false;
     entry.callGuard.e=&entry;entry.callGuard.pending=false;entry.callGuard.tries=0;entry.callGuard.wasCall=false;
     entry.focusMask=entry.visibleMask=0;
     bmw::ActionDelegate onEntry={&entry,&Entry::entryFocus};
@@ -632,12 +695,18 @@ bmw::IPluginApp* create(bmw::IDispatcher& d,const char* name,const bmw::Bundle& 
         pthread_create(&th,&at,autostartThread,0);
         pthread_attr_destroy(&at);
     }
+    // REQ-091 A5: with autostart the page was never opened, so put iDrive on the hold state by itself once the HMI is up
+    if(access(kAutostartMode,F_OK)==0&&access(kAutostartOff,F_OK)!=0){
+        entry.bootHold.pending=true;
+        app->post(&entry.bootHold,autostartDelay()*1000);
+    }
     return reinterpret_cast<bmw::IPluginApp*>(app);
 }
 void destroy(bmw::IPluginApp* p) {
     if(!created)return;
     entry.stopping=true;
     touch(kHidden);
+    entry.checker.e=0;entry.verifier.e=0;entry.quick.e=0;entry.back.app=0;g_sysApp=0;entry.bootHold.e=0;entry.bootHold.pending=false;
     entry.checker.e=0;entry.verifier.e=0;entry.quick.e=0;entry.back.app=0;g_sysApp=0;entry.callGuard.e=0;entry.callGuard.pending=false;
     delete reinterpret_cast<bmw::PluginApp*>(p);   // native handler drops the queued runnable (entry is static)
     entry.app=0;
