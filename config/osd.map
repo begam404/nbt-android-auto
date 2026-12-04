@@ -1,0 +1,13 @@
+# Volume popup -> the picture goes behind it (REQ-091 B6, read by nbt_knob, installed as
+# /var/opt/hmi/data/rw/NbtAndroidAutoRT/osd.map). One rule per line:
+#   <fblock hex> <function hex> <value hex, or >value / <value> [hold_ms 100..10000]>
+# A matching message writes /fs/ram3/nbt-aa-native/osd.state; nbt_decoder and nbt_hwvideo then put the picture's window
+# behind the HMI layer for hold_ms (default 1500), so the NBT's translucent volume popup is seen.
+#
+# NO RULE IS SHIPPED: which message this car sends when the volume is changed is not known. The candidates are the panel
+# messages (FBlock 15) and the amplifier/audio ones; one drive with nbt_knob and the volume knob turned shows them in
+# /fs/ram3/nbt-aa-native/knob.log as  "[Wheel] 15/02 fkt=... op=...: ..."  (the observer logs every change of a
+# function's first payload bytes) and in the --trace log.
+# A guess to start from on the F07/NBT (unverified, remove the # only after the log confirmed it):
+#   15 0C 01 1500
+# The hold time is how long the popup is assumed to be up; the driver can tune it here without a rebuild.

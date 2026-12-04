@@ -19,6 +19,7 @@
 // usage: nbt_hwvideo [--rows N]      (N = content rows of the 800x480 phone canvas, default 300; 480 = whole frame)
 // Needs LD_LIBRARY_PATH=/opt/sys/lib:/lib:/usr/lib (DSI and WAL libraries).
 #include "most/client.hpp"
+#include "../volume_osd.h"
 #include <dlfcn.h>
 #include <fcntl.h>
 #include <signal.h>
@@ -63,12 +64,50 @@ bool walInit() {
 // Restored on every hide, on exit, on fatal signals, and by "nbt_hwvideo --hmi-visible" (native_service after a session).
 const unsigned long kHmiWindow = 256;
 bool g_blankHmi = false;
+// REQ-091 B6: while nbt-aa-native/osd.state says the volume popup is up, the picture's window goes behind the HMI layer
+// (z 300 > the HMI's 256; a smaller z is in front) and back to z 1 afterwards. One WAL message per change, nothing is
+// hidden or recreated. volume-osd.off / NBT_AA_OSD=0 keeps it in front as before.
+volume_osd_state g_osd;
+int g_osdOrdered = -1;
+long long g_osdNext = 0;
+bool g_shown = false;
+void walOrder(int z) {
+    if (!g_hmi || z == g_osdOrdered) return;
+    OrderTypeDef o = { 0x41c, (unsigned short)z, 0 };
+    g_setz(g_hmi, &o, 1);
+    g_osdOrdered = z;
+    printf("[hw] z-order %d (%s)\n", z, z == VOLUME_OSD_FRONT_Z ? "picture in front" : "volume popup in front");
+}
 void walShow(bool on) {
     if (!g_hmi) return;
-    if (on) { OrderTypeDef o = { 0x41c, 1, 0 }; g_setz(g_hmi, &o, 1); }
+    if (on) {
+        g_osdOrdered = -1;
+        walOrder(volume_osd_z(0));
+    }
     if (!on && g_blankHmi) g_setv(g_hmi, kHmiWindow, 1);   // HMI back first, then the picture away
     g_setv(g_hmi, 0x41c, on ? 1 : 0);
     if (on && g_blankHmi) g_setv(g_hmi, kHmiWindow, 0);
+    g_shown = on;
+    if (!on) volume_osd_init(&g_osd);
+}
+// every 50 ms while the picture is shown
+void walOsdTick() {
+    const long long now = nowMs();
+    if (now < g_osdNext) return;
+    g_osdNext = now + 50;
+    if (!g_hmi || !g_shown) return;
+    int visible = 0;
+    long long until = 0;
+    const char* env = getenv("NBT_AA_OSD");
+    const bool enabled = !(env && env[0] == '0' && env[1] == 0) && access("/var/opt/hmi/data/rw/NbtAndroidAutoRT/volume-osd.off", F_OK) != 0;
+    int fd = open("/fs/ram3/nbt-aa-native/osd.state", O_RDONLY);
+    if (fd >= 0) {
+        char buf[128];
+        const ssize_t n = read(fd, buf, sizeof(buf));
+        close(fd);
+        if (n > 0) volume_osd_parse(buf, (size_t)n, &visible, &until);
+    }
+    walOrder(volume_osd_z(volume_osd_decision(&g_osd, enabled ? 1 : 0, visible, until, now)));
 }
 void onFatal(int sig) {
     if (g_hmi && g_setv) g_setv(g_hmi, kHmiWindow, 1);    // never leave iDrive invisible
@@ -223,6 +262,7 @@ int main(int argc, char** argv) {
             shown = visible;
             nextApply = t + 2000;
         }
+        walOsdTick();   // REQ-091 B6: the volume popup's place in front of the picture
         usleep(100000);
     }
     // stop sequence
