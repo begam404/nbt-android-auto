@@ -146,12 +146,13 @@ static struct {
     const char* ready;
     int width, height, fps, bench;
     long stale_ms, repeat_ms;
+    long recover_ms; /* REQ-091 A2: after the camera, keep the window (no hide/show) while the key frame is on its way */
     int rows;   /* 0 = the whole picture */
     int hw;     /* --hw */
     const char* self;
     int hwscale; /* --hw-scale: hardware decoding with --rows into stream buffers of the whole coded height (scaled twice) */
     int dummy;   /* --dummy: this process only holds the placeholder stream (see DUMMY_STREAM_ID) */
-} g_opt = {0, 0, 1280, 480, 30, 0, 5000, 50, 0, 0, 0, 0, 0};
+} g_opt = {0, 0, 1280, 480, 30, 0, 5000, 50, 6000, 0, 0, 0, 0, 0};
 
 /* rows of a decoded picture that are shown */
 static int shown_rows(int height) { return g_opt.rows && height > g_opt.rows ? g_opt.rows : height; }
@@ -191,8 +192,9 @@ static struct {
 static struct {
     volatile int shown;   /* -1 not set yet */
     long long refresh_at, hide_from, last_picture, state_read, stopped_since;
-    int running, stale_said;
-} g_win = {-1, 0, 0, 0, 0, 0, 1, 0};
+    long long returned_at;/* when the Android Auto page came back (REQ-091 A2) */
+    int running, stale_said, recover_said, was_hidden;
+} g_win = {-1, 0, 0, 0, 0, 0, -1, 1, 0, 0, 0};
 
 /* statistics per interval (the display thread's part under g_box.lock) */
 static struct {
@@ -301,6 +303,13 @@ static void car_release(int streamed);
 static int car_stream_with(int w, int h, uint32_t decoder, uint32_t surfaces, const struct rect* source,
                            const struct rect* destination, int out_h)
 {
+    /* REQ-091 A2: one car stream per process and boot. The stream lives in the window server, a second one (or releasing
+     * and recreating it) took the head unit down (issues #57, PR #70). So nothing on the camera path may end up here
+     * again: the window is only hidden and shown again (window_policy), the stream stays. */
+    if (g_car.ready) {
+        say("video: stream already up (%dx%d), not created a second time (no stream restart on the camera path)", g_car.w, g_car.h);
+        return 0;
+    }
     for (int i = 0; i < 32; ++i)
         g_callback_methods[i] = (void*)callback_nothing;
     static uint8_t decoder_conf[32];
@@ -578,13 +587,35 @@ static int session_running(long long now)
 static void window_policy(void)
 {
     const long long now = now_ms();
+    const int hidden = access(HIDDEN_FILE, F_OK) == 0;
+    /* Reversing camera (REQ-091 A2): the page left (camera up) and came back. Remember when it came back, so the window
+     * is kept for a short while instead of being hidden and shown again while the phone's key frame is on its way. */
+    if (g_win.was_hidden != hidden) {
+        g_win.was_hidden = hidden;
+        g_win.recover_said = 0;
+        if (!hidden) {
+            g_win.returned_at = now;
+            if (g_opt.recover_ms > 0)
+                say("window: page back: keeping the window for up to %ld ms while the phone sends a key frame", g_opt.recover_ms);
+        }
+    }
     /* a picture of this session first: the stream still holds the previous session's last one */
-    int show = g_win.last_picture && access(HIDDEN_FILE, F_OK) != 0 && session_running(now);
+    int show = g_win.last_picture && !hidden && session_running(now);
     if (show && g_opt.stale_ms && now - g_win.last_picture >= g_opt.stale_ms) {
-        if (!g_win.stale_said)
-            say("window: no picture for %ld ms, hidden", g_opt.stale_ms);
-        g_win.stale_said = 1;
-        show = 0;
+        /* right after the camera: keep the window up (it holds the last picture) instead of hiding it - hiding and
+         * re-showing is what flickered, and on some cars the window never came back. No stream is touched. */
+        const int recovering = g_opt.recover_ms > 0 && g_win.returned_at >= 0 && now - g_win.returned_at < g_opt.recover_ms;
+        if (recovering) {
+            if (!g_win.recover_said) {
+                say("window: no picture after the camera yet, window kept (stream untouched)");
+                g_win.recover_said = 1;
+            }
+        } else {
+            if (!g_win.stale_said)
+                say("window: no picture for %ld ms, hidden", g_opt.stale_ms);
+            g_win.stale_said = 1;
+            show = 0;
+        }
     }
     if (show)
         g_win.hide_from = 0;
@@ -1178,6 +1209,10 @@ int main(int argc, char** argv)
     if (!g_opt.input && !g_opt.dummy)
         return usage();
     g_opt.stale_ms = read_number("decoder.stale", 5000);
+    /* REQ-091 A2: ms after the camera during which the window is kept instead of being hidden (0 = old behaviour) */
+    g_opt.recover_ms = read_number("decoder.recover", 6000);
+    if (g_opt.recover_ms < 0)
+        g_opt.recover_ms = 0;
     g_opt.repeat_ms = read_number(RT_DIR "/decoder.repeat", 50);
     signal(SIGTERM, on_signal);
     signal(SIGINT, on_signal);
@@ -1188,8 +1223,8 @@ int main(int argc, char** argv)
     if (g_opt.dummy)
         say("nbt_decoder --dummy: the placeholder stream");
     else
-        say("nbt_decoder: %s %s, window %dx%d, %d fps, stale %ld ms, repeat after %ld ms%s%s", g_opt.bench ? "bench" : "input",
-        g_opt.input, g_opt.width, g_opt.height, g_opt.fps, g_opt.stale_ms, g_opt.repeat_ms,
+        say("nbt_decoder: %s %s, window %dx%d, %d fps, stale %ld ms, repeat after %ld ms, recover %ld ms%s%s", g_opt.bench ? "bench" : "input",
+        g_opt.input, g_opt.width, g_opt.height, g_opt.fps, g_opt.stale_ms, g_opt.repeat_ms, g_opt.recover_ms,
         g_opt.rows ? ", top rows only" : "", g_opt.hw ? ", hardware decoding (test)" : "");
     if (g_opt.bench)   /* decoding only: no video calls, no NvKdLaunch */
         _exit(run());
