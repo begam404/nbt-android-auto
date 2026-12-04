@@ -19,6 +19,7 @@
 // TextID(unsigned) = ID(id, 0x28) (libCoreFramework.A.so); focusEvent/parentId are known to this HmiMain3D.
 #include "nbt_image_abi.hpp"
 #include "dpi_menu.hpp"
+#include "entry_label.hpp"
 #include <fcntl.h>
 #include <unistd.h>
 #include <stdio.h>
@@ -62,6 +63,10 @@ const char* const kHidden="/fs/ram3/nbt-aa-hidden";
 const char* const kState="/fs/ram3/nbt-aa-state";
 const char* const kLeave="/fs/ram3/nbt-aa-leave";
 const unsigned kEntryState=10, kHoldState=13, kEvHold=52, kFocus=1, kVisible=11, kStatusModel=4;
+// entry name (REQ-091 B8): text model 3 is the title of the app and of every page; native_service writes the kind of
+// the phone it saw into nbt-aa-state and the label becomes "Android Auto" or "Apple CarPlay". Off: entry-label.off.
+const unsigned kModelLabel=3;
+const char* const kEntryLabelOff="/var/opt/hmi/data/rw/NbtAndroidAutoRT/entry-label.off";
 // decoder button (2026-11-24): the button on page 10 leads to the inert state 30; its focus handler switches
 // between software and hardware decoding (file decoder.hw in the package, read by boot.sh at the next start of the
 // head unit: nbt_decoder gets its car stream once per boot) and sends focus event 53 back to page 10
@@ -180,12 +185,14 @@ void plog(const char* what,int a=0) {
     close(fd);
 }
 // reads native_service's public status; returns the text to show, *running = Android Auto session active
-unsigned readStatus(bool* running) {
+unsigned readStatus(bool* running, entry_label::Kind* kind=0) {
     *running=false;
+    if(kind)*kind=entry_label::kUnknown;
     struct stat st;
     if(stat(kState,&st)!=0||time(0)-st.st_mtime>8) return kTxtServiceDown;   // rewritten every 2 s while alive
-    char buf[160]; int fd=open(kState,O_RDONLY); if(fd<0) return kTxtServiceDown;
+    char buf[192]; int fd=open(kState,O_RDONLY); if(fd<0) return kTxtServiceDown;
     ssize_t n=read(fd,buf,sizeof(buf)-1); close(fd); if(n<=0) return kTxtServiceDown; buf[n]=0;
+    if(kind)*kind=entry_label::parse(buf);
     const bool phone=strstr(buf,"phone=1")!=0;
     if(strstr(buf,"state=running")){*running=true;return kTxtRunning;}
     if(strstr(buf,"state=connecting")||strstr(buf,"state=starting_decoder")||strstr(buf,"state=draining")) return kTxtStarting;
@@ -246,7 +253,7 @@ public:
     bmw::PluginApp* app;
     bool stopping, polling, entryFocused, running;
     unsigned focusMask, visibleMask;
-    unsigned shownText; unsigned shownDpi; int shownMode; long window; unsigned holds, ignoredHolds; long lastSideHold, lastAutoHold; long long lastSideHoldMs, lastHoldMs, lastFocusMs;
+    unsigned shownText; unsigned shownDpi; unsigned shownLabel; int shownMode; long window; unsigned holds, ignoredHolds; long lastSideHold, lastAutoHold; long long lastSideHoldMs, lastHoldMs, lastFocusMs;
     Checker checker;
     Verifier verifier;
     Quick quick;
@@ -260,7 +267,7 @@ public:
     BackToEntry back;
     HoldSlot slots[kHoldCount];
     Entry():app(0),stopping(false),polling(false),entryFocused(false),running(false),focusMask(0),visibleMask(0),
-            shownText(0),shownDpi(0),shownMode(0),window(0),holds(0),ignoredHolds(0),lastSideHold(0),lastAutoHold(0),lastSideHoldMs(-100000),lastHoldMs(-100000),lastFocusMs(0),evIdx(kEvPoolCount-1),evUses(kEvPoolUses),entrySinceMs(0) {
+            shownText(0),shownDpi(0),shownLabel(entry_label::kTextBoth),shownMode(0),window(0),holds(0),ignoredHolds(0),lastSideHold(0),lastAutoHold(0),lastSideHoldMs(-100000),lastHoldMs(-100000),lastFocusMs(0),evIdx(kEvPoolCount-1),evUses(kEvPoolUses),entrySinceMs(0) {
         checker.e=this; verifier.e=this; quick.e=this;
         for(unsigned i=0;i<kHoldCount;++i){slots[i].e=this;slots[i].idx=i;}
     }
@@ -297,10 +304,12 @@ public:
     void run() {
         if(stopping||!app){polling=false;return;}
         if(!entryFocused&&!holdFocused()){polling=false;return;}
-        unsigned text=readStatus(&running);
+        entry_label::Kind kind=entry_label::kUnknown;
+        unsigned text=readStatus(&running,&kind);
         if(text!=shownText){bmw::TextID tx(text);app->updateModel(kStatusModel,tx);shownText=text;}
         const unsigned dpiText=dpi_menu::textId(readDpi());
         if(dpiText!=shownDpi){bmw::TextID d(dpiText);app->updateModel(kModelDpi,d);shownDpi=dpiText;}
+        showLabel(kind);
         int mode=decoderHw()?1:2;
         if(mode!=shownMode){bmw::TextID a(mode==1?kTxtDecoderHw:kTxtDecoderSw);app->updateModel(kModelDecoder,a);shownMode=mode;}
         long t=now_s();
@@ -308,6 +317,12 @@ public:
         app->post(this,500);
     }
     void startPolling(unsigned delay) { if(!polling&&!stopping){polling=true;app->post(this,delay);} }
+    // The entry's name follows the phone kind native_service reported. device names off = the old combined name.
+    void showLabel(entry_label::Kind kind) {
+        const unsigned id=entry_label::textId(kind,access(kEntryLabelOff,F_OK)!=0);
+        if(id==shownLabel)return;
+        bmw::TextID tx(id);app->updateModel(kModelLabel,tx);shownLabel=id;
+    }
     static bool entryFocus(void* self,const bmw::Parcel& p) {
         Entry* e=static_cast<Entry*>(self);
         bool focused=false;p.readBool(focused);
@@ -317,7 +332,10 @@ public:
         if(focused&&!e->stopping){
             unlink(kLeave);                    // the driver came back on purpose
             touch(kRequest);
-            if(readStatus(&e->running)==kTxtServiceDown)launchService();   // service not running: start it now
+            entry_label::Kind kind=entry_label::kUnknown;
+            const unsigned text=readStatus(&e->running,&kind);
+            e->showLabel(kind);
+            if(text==kTxtServiceDown)launchService();   // service not running: start it now
             e->startPolling(50);if(e->running)e->check(30);
         }
         return true;

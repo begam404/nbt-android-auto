@@ -158,6 +158,9 @@ static Child spawn(char* const args[], const char* input, const char* log)
  * States: waiting_for_phone, several_devices, waiting_for_hmi, connecting, unsupported_device, replug_required,
  *         restart_required, starting_decoder, running, draining, stopped. */
 static int g_phone_present;
+/* REQ-091 B8: kind of the phone last seen, for the entry name of the HMI page ("Android Auto" / "Apple CarPlay").
+ * 1 = an Android phone (normal or accessory mode), 2 = an iPhone in CarPlay mode (PHONE_CARPLAY), 0 = none. */
+static int g_phone_kind;
 static long long g_last_report;
 static char g_last_state[32];
 /* REQ-091 A1: which sound source is live, as the shared decision of audio_source.c sees it (the page shows it, a car
@@ -183,18 +186,24 @@ static const char* audio_state_name(const char* state)
     return audio_source_name(d.source);
 }
 
+static const char* kind_name(void)
+{
+    return g_phone_kind == 2 ? "carplay" : g_phone_kind == 1 ? "android" : "none";
+}
+
 static void report(const char* state, unsigned session)
 {
     FILE* f = fopen("status.tmp", "w");
     if (f) {
-        fprintf(f, "pid=%d\nstate=%s\nsession=%u\nphone=%d\naudio=%s\n", (int)getpid(), state, session, g_phone_present,
-                audio_state_name(state));
+        fprintf(f, "pid=%d\nstate=%s\nsession=%u\nphone=%d\naudio=%s\nkind=%s\n", (int)getpid(), state, session,
+                g_phone_present, audio_state_name(state), kind_name());
         fclose(f);
         rename("status.tmp", "status.txt");
     }
     f = fopen(HMI_STATE_FILE ".tmp", "w");
     if (f) {
-        fprintf(f, "state=%s\nphone=%d\nsession=%u\naudio=%s\n", state, g_phone_present, session, audio_state_name(state));
+        fprintf(f, "state=%s\nphone=%d\nsession=%u\naudio=%s\nkind=%s\n", state, g_phone_present, session,
+                audio_state_name(state), kind_name());
         fclose(f);
         chmod(HMI_STATE_FILE ".tmp", 0644);
         rename(HMI_STATE_FILE ".tmp", HMI_STATE_FILE);
@@ -343,6 +352,10 @@ static int find_phone(int* bus, int* device)
         } else
             found_aoa = u->p;
     }
+    if (matches == 1)
+        g_phone_kind = result == PHONE_CARPLAY ? 2 : 1;   /* REQ-091 B8: the page's entry name */
+    else
+        g_phone_kind = 0;
     return matches == 1 ? result : 0;
 }
 

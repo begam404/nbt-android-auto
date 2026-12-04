@@ -22,6 +22,9 @@
       <hmiAction id="81" target="34"/>
     </actions>
     <models>
+      <!-- entry/app name. textId 1 = "Android Auto / CarPlay"; the plugin renames it with updateModel(3, TextID(15))
+           to "Android Auto" or TextID(16) "Apple CarPlay" once native_service reports the kind of phone
+           (nbt-aa-state "kind=", REQ-091 B8). entry-label.off keeps the combined name. -->
       <textIdModel id="3" textId="1" preinst="false"/>
       <textIdModel id="4" textId="2" preinst="false"/>
       <raIntModel id="5" value="10"/>

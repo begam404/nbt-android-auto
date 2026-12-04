@@ -1,6 +1,8 @@
 """Build the local NbtAndroidAuto plugin package (XML, manifest, text/image zips). Never installs anything.
 Usage: python make_aa_entry_resources.py <output-dir>   (libNbtAndroidAuto.so is built separately in the QNX VM)
-Text ids 2..9 are the status lines the plugin switches between (aa_entry_plugin.cpp kTxt*)."""
+Text ids 2..9 are the status lines the plugin switches between (aa_entry_plugin.cpp kTxt*).
+Text ids 1/15/16 are the entry name: "Android Auto / CarPlay" until a phone is seen, then "Android Auto" or
+"Apple CarPlay" (REQ-091 B8; entry_label.hpp reads the kind from /fs/ram3/nbt-aa-state)."""
 from pathlib import Path
 import shutil
 import sys
@@ -33,6 +35,8 @@ GERMAN = {
     12: 'Decoder: Hardware',
     13: 'Gilt nach NBT-Neustart',
     14: 'Erst NBT neu starten',
+    15: 'Android Auto',
+    16: 'Apple CarPlay',
     19: 'Android Auto neu starten',
     20: 'Android Auto startet neu',
     21: 'NBT neu starten',
@@ -61,6 +65,8 @@ ENGLISH = {
     12: 'Decoder: hardware',
     13: 'Applies after NBT restart',
     14: 'Restart the NBT first',
+    15: 'Android Auto',
+    16: 'Apple CarPlay',
     19: 'Restart Android Auto',
     20: 'Android Auto restarting',
     21: 'Restart NBT',
@@ -113,14 +119,51 @@ def dpi_lines(language):
     return dict(DPI_GERMAN if language == 'de' else DPI_KOREAN if language == 'ko' else DPI_ENGLISH)
 
 
-languages = ['de', 'en-UK', 'en-US', 'es-US', 'es-ES', 'fr-FR', 'fr-CA', 'it', 'pt', 'ru']
+
+# REQ-091 B8. Short lines (about 25 characters; the page cuts longer ones). The two brand names stay Latin in
+# every language: the HMI font may not have the Korean glyphs (car test still open, docs/HMI-PAGE.md).
+KOREAN = {
+    1: 'Android Auto / CarPlay',
+    2: 'USB로 휴대폰 연결',
+    3: '연결된 휴대폰 없음',
+    4: '연결을 시작합니다 ...',
+    5: '휴대폰 연결됨',
+    6: '휴대폰을 다시 꽂아 주세요',
+    7: 'Android Auto 기기 아님',
+    8: '서비스가 꺼져 있습니다',
+    9: '휴대폰만 연결해 주세요',
+    10: '디코더',
+    11: '디코더: 소프트웨어',
+    12: '디코더: 하드웨어',
+    13: 'NBT 재시작 후 적용됩니다',
+    14: '먼저 NBT를 재시작하세요',
+    15: 'Android Auto',
+    16: 'Apple CarPlay',
+    19: 'Android Auto 다시 시작',
+    20: 'Android Auto 재시작 중',
+    21: 'NBT 재시작',
+    22: '지금 헤드유닛을 재시작?',
+    23: '지금 재시작',
+    24: '재시작합니다 ...',
+    25: '부팅 후 30초 뒤에 가능',
+    26: '이미 재시작 중입니다',
+    27: '페이지를 다시 열어 주세요',
+    28: '게이트웨이에 연결 안 됨',
+    29: '헤드유닛이 재시작을 거부',
+    30: '게이트웨이 응답이 없습니다',
+}
+# Every language carries every id: the plugin's updateModel(id) would show a blank label for a missing one.
+if set(GERMAN) != set(ENGLISH) or set(GERMAN) != set(KOREAN):
+    raise SystemExit('text dictionaries do not carry the same ids: %s' %
+                     sorted(set(GERMAN) ^ set(ENGLISH) | set(GERMAN) ^ set(KOREAN)))
+languages = ['de', 'en-UK', 'en-US', 'es-US', 'es-ES', 'fr-FR', 'fr-CA', 'it', 'pt', 'ru', 'ko']
 with zipfile.ZipFile(output / 'NbtAndroidAuto_ALL_Texts.zip', 'w', zipfile.ZIP_DEFLATED) as archive:
     for language in languages:
-        texts = GERMAN if language == 'de' else ENGLISH
+        texts = GERMAN if language == 'de' else KOREAN if language == 'ko' else ENGLISH
         texts = dict(texts)
         texts.update(dpi_lines(language))   # REQ-091 B10
         body = '100000=' + language + '\n' + ''.join('%d=%s\n' % (k, v) for k, v in sorted(texts.items()))
-        archive.writestr(language + '.txt', body)
+        archive.writestr(language + '.txt', body.encode('utf-8'))
 with zipfile.ZipFile(output / 'NbtAndroidAuto_ALL_Images.zip', 'w'):
     pass
 print('Local package resources created:', output)
