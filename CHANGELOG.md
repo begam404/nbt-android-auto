@@ -2,8 +2,7 @@
 
 Versions are named after the build date of the installer payload.
 
-
-## Unreleased
+## Unreleased (REQ-091 A1)
 
 Only code, not tested in a car (REQ-091 A1). Rollback: `audio-conflict.off` in the package directory (or in the
 runtime directory for the running programs) restores the behaviour below without a new build.
@@ -24,6 +23,27 @@ runtime directory for the running programs) restores the behaviour below without
   (`phone.call`, `nav.duck`) and the old source comes back 1.2 s later - the producer of those two files is still open
   on the car, until then nothing changes. Details: `docs/AUDIO-SOURCES.md`, host tests: `tests/host/run.sh` (78
   checks).
+
+## Unreleased (REQ-091 A4)
+
+Code complete, **not car-tested** (no car available): every value a car decides is a runtime setting, and the
+default keeps the behaviour that was verified on the 6WB.
+
+- **A4: other clusters and non-Latin text.** `nbt_cluster` no longer hard-wires FBlock instance `00`, the text instances
+  `0x1A`-`0x1C` and ISO-8859-15: a profile (`--profile 6wb|6wa-hud`, `cluster.conf`) selects the FBlock instance
+  (`00` cluster / `02` windshield HUD), the MOST string encoding (`00` UTF-16 / `01` ISO-8859-15 / `02` UTF-8), which
+  instance is which field, and whether icons/lanes/bar/container exist. Korean road names no longer become `?????` when
+  the encoding is UTF-16 or UTF-8, and the street field is cut in characters. `--texttest ENC INST TEXT` is the one
+  command that decides encoding and instance on a car. Rollback: no `cluster.conf` = the 6WB defaults.
+
+## Unreleased (REQ-091 A2)
+
+Code complete, **not car-tested** (no car available).
+
+- **A2: back from the reversing camera.** A key-frame ask of its own (video focus `NATIVE` -> `PROJECTED`, at most
+  3 times, 3 s apart, never ending the session) when the picture stays away after the camera, and `decoder.recover`
+  keeps the window up instead of hiding it while the key frame is on its way. A second car stream in one boot is
+  refused explicitly. Rollback: `rvc-return.off`, `decoder.recover` = 0.
 
 ## 2026.11.28 (pre-release)
 

@@ -16,6 +16,7 @@
 #include "aa_video_capture.h"
 #include "aa_session.hpp"
 #include "h264_sps_timing.hpp"
+#include "rvc_return.hpp"
 #include <sys/socket.h>
 #include <sys/select.h>
 #include <sys/stat.h>
@@ -440,10 +441,18 @@ bool has_idr(const uint8_t* p, size_t n)
     return false;
 }
 
+long long now_ms();
+
+// Last picture from the phone (monotonic ms), for the reversing-camera timer (REQ-091 A2). Written on the session
+// thread only while the session is up; read as a hint by the main loop, so no lock is needed for a timer.
+volatile long long g_last_picture_ms = 0;
+
 // session thread: never blocks on the decoder
 void live_enqueue(Capture* c, const uint8_t* p, size_t n, bool config)
 {
     LiveQueue& q = c->queue;
+    if (!config)
+        g_last_picture_ms = now_ms();
     pthread_mutex_lock(&q.m);
     const bool restart = config || has_idr(p, n);
     if (config)
@@ -603,6 +612,66 @@ void focus_request(bool projected, uint32_t reason, void*)
     struct timespec t;
     clock_gettime(CLOCK_MONOTONIC, &t);
     g_refocus_at = (long long)t.tv_sec * 1000 + t.tv_nsec / 1000000 + 500;
+}
+
+// ---- reversing camera: ask the phone for a key frame when the picture has to come back (REQ-091 A2) ------------------
+// Upstream issues #42/#55/#67 and PR #47 (CarPlay): the camera takes the screen, the phone stops sending, and after the
+// camera the picture never comes back - the Android Auto side had no "silent stream -> ask for a key frame" timer.
+// The Android Auto way of asking is the video focus: NATIVE, then PROJECTED again; the phone answers with an IDR picture.
+// The state machine (rvc_return.hpp) does that at most three times per return, never ends the session and never restarts
+// the decoder or its stream (the head unit accepts one car stream per boot - a second one took it down, PR #70/#57).
+// Rollback: NBT_AA_RVC_RETURN=0 or a file rvc-return.off in the runtime folder = the old behaviour.
+nbt::aa::RvcReturn g_rvc;
+bool g_rvc_done_logged = false;
+
+bool rvcEnabled() {
+    const char* e = getenv("NBT_AA_RVC_RETURN");
+    if (e && e[0] == '0')
+        return false;
+    return access("rvc-return.off", F_OK) != 0;
+}
+
+// Called from the main loop ~every 100 ms while the session lives.
+void rvcTick(nbt::AASession& session, long long start) {
+    static bool configured = false;
+    if (!configured) {
+        configured = true;
+        g_rvc.configure(rvcEnabled());
+        // REQ-091 defaults; NBT_AA_RVC_* only for a car test that needs other timings
+        long long stall = 3000, retry = 3000, grace = 600;
+        int asks = 3;
+        const char* v;
+        if ((v = getenv("NBT_AA_RVC_STALL_MS")) && atol(v) > 0) stall = atol(v);
+        if ((v = getenv("NBT_AA_RVC_RETRY_MS")) && atol(v) > 0) retry = atol(v);
+        if ((v = getenv("NBT_AA_RVC_GRACE_MS")) && atol(v) >= 0) grace = atol(v);
+        if ((v = getenv("NBT_AA_RVC_ASKS")) && atoi(v) > 0) asks = atoi(v);
+        g_rvc.timing(3000, grace, stall, retry, asks, 300);
+        g_rvc.begin(start);
+        printf("AA_RVC return timer %s (stall %lld ms, retry %lld ms, max %d asks)\n",
+               rvcEnabled() ? "on" : "off (rollback flag)", stall, retry, asks);
+    }
+    const long long now = now_ms();
+    if (now < 0)
+        return;
+    const bool pageVisible = access("/fs/ram3/nbt-aa-hidden", F_OK) != 0;
+    const long long last = g_last_picture_ms;
+    if (last > 0)
+        g_rvc.frame(last);
+    nbt::aa::RvcReturn::Action a = g_rvc.tick(now, pageVisible, true);
+    if (a == nbt::aa::RvcReturn::kFocusNative) {
+        // The state machine gives the projection back itself after nativeMs (300 ms), so the ordinary g_refocus_at path
+        // is not used here: one ask = exactly one NATIVE and one PROJECTED.
+        session.postVideoFocus(false);
+        printf("AA_RVC no picture for %lld ms (page visible): asking for a key frame (%u/%u)\n",
+               last > 0 ? now - last : -1LL, g_rvc.asksInEpisode(), 3u);
+        g_rvc_done_logged = false;
+    } else if (a == nbt::aa::RvcReturn::kFocusProjected) {
+        session.postVideoFocus(true);
+        printf("AA_RVC projection given back to the phone\n");
+    } else if (g_rvc.gaveUp() && !g_rvc_done_logged) {
+        g_rvc_done_logged = true;
+        printf("AA_RVC gave up asking after %u attempts: session stays up (no restart, no reboot)\n", g_rvc.asks());
+    }
 }
 
 // Media sound over USB (NBT_AA_AUDIO_FIFO set by native_service, 2026-11-11): the PCM of every started 48 kHz stereo
@@ -1186,6 +1255,7 @@ extern "C" int nbt_video_capture_run(nbt_capture_transfer transfer, void* contex
     // ByeByeResponse ends it.
     long long bye_until = 0;
     long long next_resync_check = 0, resync_since = 0, next_keyframe_request = 0;
+    long long next_rvc_tick = 0;                     // REQ-091 A2: reversing-camera key-frame timer
 
     // ---- main loop: socket pair -> USB, controller FIFO -> session, focus and shutdown handling ----
     while (start >= 0 && session.isActive()) {
@@ -1244,6 +1314,12 @@ extern "C" int nbt_video_capture_run(nbt_capture_transfer transfer, void* contex
             g_refocus_at = 0;
             session.postVideoFocus(true);
             printf("AA_FOCUS projection given back to the phone\n");
+        }
+        // Reversing camera (REQ-091 A2): its own timer, so a silent stream after the camera is caught in 3 s instead of
+        // the 25 s decoder-restart path that ends the session.
+        if (!bye_until && c.live && now_ms() >= next_rvc_tick) {
+            next_rvc_tick = now_ms() + 100;
+            rvcTick(session, start);
         }
         if (!bye_until && bg_focus && now_ms() >= next_focus_check && now_ms() - start >= 2000) {
             next_focus_check = now_ms() + 250;
