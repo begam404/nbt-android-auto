@@ -115,14 +115,17 @@ read-only diagnostic option (`--registry-all`, 2026-11-08) than the shipped prog
 
 ## Host tests
 
-Parts of the code that do not touch the head unit are tested on the PC (C++98, no QNX, no car):
+Parts of the code that do not touch the head unit are tested on the PC (C++98 and plain C, no QNX, no car):
 
 ```sh
 sh tests/host/run.sh
 ```
 
-Covers `cluster_hud` (text encodings, the 0x210 text packet, the cluster/HUD profile and its settings file) and
-`rvc_return` (the key-frame ask after the reversing camera). `g++`, `clang++` or `zig c++` is enough.
+Covers `audio_source` (REQ-091 A1: which sound source is live - the module `scripts/build-qnx.sh` compiles into
+`nbt_aa_wms`, `nbt_ipod_tap`, `nbt_a2i_play` and `native_service`), `cluster_hud` (text encodings, the 0x210 text
+packet, the cluster/HUD profile and its settings file) and `rvc_return` (the key-frame ask after the reversing
+camera). `g++`/`gcc`, `clang++`/`clang` or `zig c++`/`zig cc` is enough. A `CXX` or `CC` you set yourself is used
+as it is (`CC` is taken from a `CXX` that ends in `g++`, `clang++` or `zig c++` when it is not set).
 
 ## Installer and release
 

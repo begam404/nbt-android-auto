@@ -1,26 +1,52 @@
 #!/bin/sh
-# Host tests for REQ-091 (A4 cluster_hud, A2 rvc_return). Runs on any PC, nothing from the head unit is needed.
-#   sh tests/host/run.sh            g++ (clang++, or zig c++ when neither is installed), C++98 like the QNX toolchain
-# Exit 0 = all checks passed. Exit 1 = a check failed. Exit 2 = no C++ compiler.
+# Host tests for REQ-091 (A4 cluster_hud, A2 rvc_return, A1 audio_source). Runs on any PC, nothing from the head unit
+# is needed.
+#   sh tests/host/run.sh      g++/gcc, clang++/clang, or zig c++/zig cc when neither is installed
+# The C++98 warning set is the one of scripts/build-qnx.sh (a warning here is a warning in the VM build); the C file is
+# built the way the QNX toolchain builds it (gcc 4.4.2, C with GNU extensions).
+# Exit 0 = all checks passed. Exit 1 = a check failed. Exit 2 = no C or C++ compiler.
 set -e
 cd "$(dirname "$0")/../.."
 CXX=${CXX:-}
+CC=${CC:-}
 if test -z "$CXX"; then
   if command -v g++ >/dev/null 2>&1; then CXX=g++
   elif command -v clang++ >/dev/null 2>&1; then CXX=clang++
   elif command -v zig >/dev/null 2>&1; then CXX="zig c++"
   else echo "no C++ compiler (g++/clang++/zig) found"; exit 2; fi
 fi
+# the C file is built by the matching C compiler; a CXX set by the caller (".../zig c++") gives it without a second one
+if test -z "$CC"; then
+  case "$CXX" in
+    *zig\ c++) CC="${CXX%c++}cc" ;;
+    *clang++) CC="${CXX%clang++}clang" ;;
+    *g++) CC="${CXX%g++}gcc" ;;
+  esac
+fi
+if test -z "$CC"; then
+  if command -v gcc >/dev/null 2>&1; then CC=gcc
+  elif command -v clang >/dev/null 2>&1; then CC=clang
+  elif command -v zig >/dev/null 2>&1; then CC="zig cc"
+  else echo "no C compiler (gcc/clang/zig) found"; exit 2; fi
+fi
 OUT=${TMPDIR:-/tmp}/req091-test.$$
 trap 'rm -rf "$OUT"' EXIT INT TERM
 mkdir -p "$OUT"
-# C++98 + the same warning set as scripts/build-qnx.sh, so a warning here is a warning in the VM build
+
+# A4: the cluster/HUD profile, the text encodings and the 0x210 text packet
 if test -f tests/host/a4_cluster_test.cpp; then
   $CXX -std=c++98 -O1 -Wall -Wextra -Werror tests/host/a4_cluster_test.cpp \
     src/android_auto/knob/cluster_hud.cpp -o "$OUT/a4"
   "$OUT/a4"
 fi
+# A2: the key-frame ask after the reversing camera
 if test -f tests/host/a2_rvc_test.cpp; then
   $CXX -std=c++98 -O1 -Wall -Wextra -Werror tests/host/a2_rvc_test.cpp -o "$OUT/a2"
   "$OUT/a2"
+fi
+# A1: which sound source is live (audio_source.c is also compiled into the programs of the head unit)
+if test -f tests/host/a1_audio_test.cpp; then
+  $CC -std=gnu89 -O2 -Wall -Wextra -Werror -c src/android_auto/audio_source.c -o "$OUT/audio_source.o"
+  $CXX -std=c++98 -O1 -Wall -Wextra -Werror tests/host/a1_audio_test.cpp "$OUT/audio_source.o" -o "$OUT/a1"
+  "$OUT/a1"
 fi

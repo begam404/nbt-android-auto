@@ -57,6 +57,8 @@ struct p_ocb;
 #include <time.h>
 #include <unistd.h>
 
+#include "audio_source.h"
+
 enum { N_ROOT, N_FSINFO, N_CONTROL, N_CURRENT, N_EAF, N_EVENTS, N_INFOXML, N_PLAYBACK, N_SONG, N_MUSIC, N_MUSICDIR };
 /* The playback list (.FS_info./playback/song~N) works like the stock driver's: every title that starts playing is
  * added at the end, the playing one is the last, and the playback status names its number. The head unit looks the
@@ -587,6 +589,21 @@ static int p_devctl(resmgr_context_t* ctp, io_devctl_t* msg, RESMGR_OCB_T* o)
     const unsigned nbytes = msg->i.nbytes;
     const unsigned number = dcmd & 0xffffu; /* class and command */
     int r = -1;
+
+    /* REQ-091 A1: the head unit plays our iPod entry - its player polls the playback status and titles here. The
+     * time is written into <run>/ipod.obs, so nbt_aa_wms and native_service can tell this entry from the plain
+     * Bluetooth audio entry (avrcp.obs of nbt_ipod_tap) and hand the sound to the one iDrive selected. */
+    if (g_run && *g_run && (number == 0x0e19u || number == 0x0e64u || number == 0x0e65u || number == 0x0e66u)) {
+        static long last = -1000000;
+        struct timespec nowm;
+        long ms;
+        clock_gettime(CLOCK_MONOTONIC, &nowm);
+        ms = (long)nowm.tv_sec * 1000 + (long)nowm.tv_nsec / 1000000;
+        if (ms - last >= 1000) { /* at most once a second */
+            last = ms;
+            audio_obs_write(g_run, "ipod.obs", "our", time(0));
+        }
+    }
 
     if (g_verbose && number != 0x0e19 && number != 0x0e36)
         note("devctl %s pid %d dcmd %08x nbytes %u", o->rel, ctp->info.pid, dcmd, nbytes);

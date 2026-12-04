@@ -40,6 +40,8 @@
 #include <string.h>
 #include <time.h>
 
+#include "audio_source.h"
+
 #define RUNTIME_DIR "/fs/ram3/nbt-aa-native"
 #define HMI_STATE_FILE "/fs/ram3/nbt-aa-state"
 #define HMI_REQUEST_FILE "/fs/ram3/nbt-aa-request"
@@ -158,18 +160,41 @@ static Child spawn(char* const args[], const char* input, const char* log)
 static int g_phone_present;
 static long long g_last_report;
 static char g_last_state[32];
+/* REQ-091 A1: which sound source is live, as the shared decision of audio_source.c sees it (the page shows it, a car
+ * test reads it; the same decision is followed by nbt_aa_wms, nbt_ipod_tap and nbt_a2i_play) */
+static audio_state g_audio;
+static audio_config g_audio_cfg;
+static int g_audio_ready;
+
+static const char* audio_state_name(const char* state)
+{
+    audio_inputs in;
+    audio_decision d;
+    if (!g_audio_ready) {
+        audio_config_defaults(&g_audio_cfg);
+        audio_config_load(&g_audio_cfg, "audio.conf");
+        audio_state_init(&g_audio);
+        g_audio_ready = 1;
+    }
+    audio_inputs_read(&in, ".", time(0));
+    /* the state of this service is the truth about the session, not the copy in status.txt that is being written */
+    in.session = !strcmp(state, "running") || !strcmp(state, "connecting") || !strcmp(state, "starting_decoder");
+    d = audio_policy_step(&g_audio, &g_audio_cfg, &in, (double)ms());
+    return audio_source_name(d.source);
+}
 
 static void report(const char* state, unsigned session)
 {
     FILE* f = fopen("status.tmp", "w");
     if (f) {
-        fprintf(f, "pid=%d\nstate=%s\nsession=%u\nphone=%d\n", (int)getpid(), state, session, g_phone_present);
+        fprintf(f, "pid=%d\nstate=%s\nsession=%u\nphone=%d\naudio=%s\n", (int)getpid(), state, session, g_phone_present,
+                audio_state_name(state));
         fclose(f);
         rename("status.tmp", "status.txt");
     }
     f = fopen(HMI_STATE_FILE ".tmp", "w");
     if (f) {
-        fprintf(f, "state=%s\nphone=%d\nsession=%u\n", state, g_phone_present, session);
+        fprintf(f, "state=%s\nphone=%d\nsession=%u\naudio=%s\n", state, g_phone_present, session, audio_state_name(state));
         fclose(f);
         chmod(HMI_STATE_FILE ".tmp", 0644);
         rename(HMI_STATE_FILE ".tmp", HMI_STATE_FILE);

@@ -41,6 +41,8 @@ struct t_ocb;
 #include <time.h>
 #include <unistd.h>
 
+#include "audio_source.h"
+
 #define MAXARMED 64
 #define MAXKEYS 512
 #define FULL_LOG 40 /* the first answers of each kind are always written, later only when they change */
@@ -242,11 +244,54 @@ static size_t aa_events(unsigned char* out, size_t room, unsigned* seen, int wit
     return used;
 }
 
+static void note(const char* format, ...); /* below */
+
 static long mono_ms(void)
 {
     struct timespec t;
     clock_gettime(CLOCK_MONOTONIC, &t);
     return t.tv_sec * 1000L + t.tv_nsec / 1000000L;
+}
+
+/* ---- REQ-091 A1: which sound source is live (audio_source.c) ------------------------------------------------------
+ * This process is the one that sees the head unit play the plain Bluetooth audio entry: its player polls the playback
+ * status / titles of the driver in front of which we sit. Every such request is written into <run>/avrcp.obs
+ * ("stock=<time>"), which the other programs read; and the playback status answer below follows the shared decision
+ * (a source that is not live answers "paused" instead of "playing"). */
+static void obs_stock(void)
+{
+    static long last = -1000000;
+    const long now = mono_ms();
+    if (!g_run || !*g_run || now - last < 1000)
+        return;
+    last = now;
+    audio_obs_write(g_run, "avrcp.obs", "stock", time(0));
+}
+
+static const audio_decision* decision(void)
+{
+    static audio_state state;
+    static audio_config conf;
+    static audio_decision d;
+    static long last = -1000000;
+    static int ready;
+    const long now = mono_ms();
+    if (!ready) {
+        audio_config_defaults(&conf);
+        audio_config_load(&conf, "audio.conf");
+        audio_state_init(&state);
+        ready = 1;
+    }
+    if (now - last >= 250) {
+        audio_inputs in;
+        last = now;
+        audio_inputs_read(&in, g_run && *g_run ? g_run : ".", time(0));
+        d = audio_policy_step(&state, &conf, &in, (double)now);
+        if (d.changed)
+            note("source  %-28s sound source now %s%s", "-", audio_source_name(d.source),
+                 in.rollback ? " [audio-conflict.off: old behaviour]" : "");
+    }
+    return &d;
 }
 
 /* A phone session is on: <run>/status.txt of native_service says connecting / starting_decoder / running. The service
@@ -657,9 +702,23 @@ static int t_devctl(resmgr_context_t* ctp, io_devctl_t* msg, RESMGR_OCB_T* o)
         rc = EOK;
         note("url     %-28s pid %d (%s): %s -> %s", o->rel, o->pid, who(o->pid), old, g_url);
     }
+    switch (dcmd & 0xffffu) { /* the plain Bluetooth audio entry is being played: its player asks this */
+    case 0x0e19u:
+    case 0x0e37u:
+    case 0x0e64u:
+    case 0x0e65u:
+    case 0x0e66u:
+    case 0x0e6bu:
+        obs_stock();
+        break;
+    default:
+        break;
+    }
     if (g_run && ours && rc == EOK && (dcmd & 0xffffu) == 0x0e19u && nbytes >= 8) {
         uint32_t* s = (uint32_t*)data;
-        s[1] = aa_playing() ? 1 : 2;
+        /* REQ-091 A1: "playing" only while this source is really handed out - otherwise "paused", so the head unit
+         * stops the player instead of showing a title with silence behind it */
+        s[1] = decision()->streaming ? (aa_playing() ? 1 : 2) : 2;
         if (nbytes >= 28) { /* length and position as Android Auto has them */
             pthread_mutex_lock(&g_aa_lock);
             if (aa.valid && aa.duration_s > 0) {
